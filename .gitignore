@@ -43,6 +43,7 @@ piper_models/
 *.wav
 
 # Storage & local credentials
+backups/
 storage/users.json
 storage/cache/
 storage/models/*.onnx
