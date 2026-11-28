@@ -1,7 +1,7 @@
 name: ava_mobile
-description: "AVA 9 - Smart Building Voice Assistant Mobile Client"
+description: "AVA - Smart Building Voice Assistant Mobile Client"
 publish_to: 'none'
-version: 0.3.0+9
+version: 2.0.0+10
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -17,10 +17,7 @@ dependencies:
   record: ^5.1.2
   path_provider: ^2.1.3
   permission_handler: ^11.3.1
-  speech_to_text: ^7.5.0
   connectivity_plus: 6.1.0
-  flutter_foreground_task: ^11.0.3
-  sherpa_onnx: ^2.0.1
 
 dev_dependencies:
   flutter_test:
@@ -34,5 +31,3 @@ dependency_overrides:
 
 flutter:
   uses-material-design: true
-  assets:
-    - assets/kws/

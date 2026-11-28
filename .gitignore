@@ -34,20 +34,32 @@ ENV/
 env.bak/
 venv.bak/
 
-# Audio runtime artifacts & local TTS models
+# Audio runtime artifacts & heavy AI/speech model weights
 temp_audio/
 tts_cache/
 piper_models/
+storage/models/
 *.mp3
 *.webm
 *.wav
+*.onnx
+*.onnx.json
+*.bin
+*.pt
+*.pth
+*.gguf
+*.tflite
+*.safetensors
+*.model
+
+# Runtime logs & process PIDs
+*.log
+scripts/*.pid
 
 # Storage & local credentials
 backups/
 storage/users.json
 storage/cache/
-storage/models/*.onnx
-!storage/models/*.onnx.json
 storage/ava_bms.db
 *.db
 *.sqlite*
@@ -100,4 +112,3 @@ mobile/android/app/build/
 mobile/**/*.apk
 mobile/**/*.aab
 mobile/**/*.log
-

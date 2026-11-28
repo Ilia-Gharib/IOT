@@ -6,9 +6,7 @@ import '../models/process_audio_response.dart';
 import '../services/api_service.dart';
 import '../services/audio_queue_service.dart';
 import '../services/connection_service.dart';
-import '../services/storage_service.dart';
 import '../services/unified_audio_service.dart';
-import '../services/wake_word_service.dart';
 import '../widgets/connection_badge.dart';
 import '../widgets/metrics_card.dart';
 import '../widgets/mic_button.dart';
@@ -26,7 +24,6 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> {
   final _audio = UnifiedAudioService();
-  final _wakeWord = WakeWordService();
   final _api = ApiService();
   final _audioQueue = AudioQueueService();
   final _conn = ConnectionService();
@@ -38,7 +35,6 @@ class _MainScreenState extends State<MainScreen> {
   ProcessAudioResponse? _lastResponse;
   String? _errorMessage;
 
-  bool _isHandsFree = false;
   Timer? _idlePollingTimer;
   bool _isPolling = false;
 
@@ -49,7 +45,6 @@ class _MainScreenState extends State<MainScreen> {
     _startIdlePolling();
     _audioQueue.isPlayingNotifier.addListener(_onAudioPlayingChanged);
     _audioQueue.errorNotifier.addListener(_onAudioQueueError);
-    _initHandsFree();
   }
 
   void _onAudioQueueError() {
@@ -61,73 +56,8 @@ class _MainScreenState extends State<MainScreen> {
     }
   }
 
-  Future<void> _initHandsFree() async {
-    final savedHandsFree = await StorageService.getHandsFree();
-    if (mounted) {
-      setState(() {
-        _isHandsFree = savedHandsFree;
-      });
-      if (_isHandsFree && _micState == MicState.idle) {
-        _startHandsFreeListening();
-      }
-    }
-  }
-
-  void _startHandsFreeListening() {
-    if (!_isHandsFree || _micState != MicState.idle || _audioQueue.isBusy) return;
-
-    _wakeWord.startListening(
-      onDetected: (keyword) async {
-        if (!mounted || _micState != MicState.idle) return;
-
-        // پخش صدای کوتاه تایید بیدارباش
-        await _audioQueue.playChime();
-
-        setState(() {
-          _micState = MicState.recording;
-          _statusLabel = 'بیدارباش «$keyword» دریافت شد! در حال شنیدن فرمان...';
-          _errorMessage = null;
-        });
-
-        // شروع ضبط فرمان اصلی تا ۱.۵ ثانیه سکوت
-        await _audio.startManualRecording(
-          onFinished: (audioFile) {
-            if (mounted) {
-              _processAudioFile(audioFile, isHandsFree: true);
-            }
-          },
-        );
-      },
-    );
-  }
-
-  Future<void> _toggleHandsFree(bool value) async {
-    await StorageService.setHandsFree(value);
-    if (!mounted) return;
-
-    setState(() {
-      _isHandsFree = value;
-    });
-
-    if (_isHandsFree) {
-      if (_micState == MicState.idle) {
-        _startHandsFreeListening();
-      }
-    } else {
-      await _wakeWord.stopListening();
-      await _audio.stop(discard: true);
-      if (_micState == MicState.recording) {
-        setState(() {
-          _micState = MicState.idle;
-          _statusLabel = 'آماده دریافت فرمان صوتی';
-        });
-      }
-    }
-  }
-
   @override
   void dispose() {
-    _wakeWord.stopListening();
     _audio.dispose();
     _audioQueue.isPlayingNotifier.removeListener(_onAudioPlayingChanged);
     _audioQueue.errorNotifier.removeListener(_onAudioQueueError);
@@ -142,9 +72,6 @@ class _MainScreenState extends State<MainScreen> {
           _micState = MicState.idle;
           _statusLabel = 'آماده دریافت فرمان صوتی';
         });
-        if (_isHandsFree) {
-          _startHandsFreeListening();
-        }
       }
     }
   }
@@ -180,7 +107,6 @@ class _MainScreenState extends State<MainScreen> {
         });
 
         if (event.audioUrl != null && event.audioUrl!.isNotEmpty) {
-          await _wakeWord.pauseListening();
           await _audio.stop(discard: true);
           setState(() {
             _micState = MicState.playing;
@@ -204,13 +130,12 @@ class _MainScreenState extends State<MainScreen> {
       // کاربر پیش از سکوت ۱.۵ ثانیه‌ای، دکمه را لمس کرد تا ضبط متوقف شود
       final audioFile = await _audio.stopRecordingAndGetFile();
       if (audioFile != null) {
-        await _processAudioFile(audioFile, isHandsFree: false);
+        await _processAudioFile(audioFile);
       } else {
         setState(() {
           _micState = MicState.idle;
           _statusLabel = 'آماده دریافت فرمان صوتی';
         });
-        if (_isHandsFree) _startHandsFreeListening();
       }
     } else if (_micState == MicState.idle) {
       await _startManualRecording();
@@ -222,7 +147,6 @@ class _MainScreenState extends State<MainScreen> {
 
   Future<void> _startManualRecording() async {
     try {
-      await _wakeWord.pauseListening();
       await _audioQueue.stopAndClear();
       setState(() {
         _errorMessage = null;
@@ -235,7 +159,7 @@ class _MainScreenState extends State<MainScreen> {
       await _audio.startManualRecording(
         onFinished: (audioFile) {
           if (mounted) {
-            _processAudioFile(audioFile, isHandsFree: false);
+            _processAudioFile(audioFile);
           }
         },
       );
@@ -246,27 +170,23 @@ class _MainScreenState extends State<MainScreen> {
         _statusLabel = 'خطا در دسترسی به میکروفون';
         _errorMessage = e.toString().replaceFirst('Exception: ', '');
       });
-      if (_isHandsFree) {
-        _startHandsFreeListening();
-      }
     }
   }
 
-  Future<void> _processAudioFile(File audioFile, {bool isHandsFree = false}) async {
-    await _wakeWord.pauseListening();
+  Future<void> _processAudioFile(File audioFile) async {
     await _audio.stop(discard: false);
     if (!mounted) return;
 
     setState(() {
       _micState = MicState.processing;
-      _statusLabel = 'تبدیل گفتار به متن (Whisper)...';
+      _statusLabel = 'در حال تبدیل گفتار به متن...';
     });
 
     try {
       Future.delayed(const Duration(milliseconds: 900), () {
         if (mounted && _micState == MicState.processing) {
           setState(() {
-            _statusLabel = 'تحلیل فرمان در مدل محلی (Qwen)...';
+            _statusLabel = 'در حال تحلیل و پردازش فرمان...';
           });
         }
       });
@@ -274,20 +194,15 @@ class _MainScreenState extends State<MainScreen> {
       final response = await _api.processAudio(
         audioFile,
         widget.user.token,
-        handsFree: isHandsFree,
       );
 
       if (!mounted) return;
 
-      // در حالت Hands-Free اگر نویز یا صحبت متفرقه بود، آرام و بی‌صدا به شنود بازگرد
       if (response.isIgnored) {
         setState(() {
           _micState = MicState.idle;
           _statusLabel = 'آماده دریافت فرمان صوتی';
         });
-        if (_isHandsFree) {
-          _startHandsFreeListening();
-        }
         return;
       }
 
@@ -325,9 +240,6 @@ class _MainScreenState extends State<MainScreen> {
           _micState = MicState.idle;
           _statusLabel = 'آماده دریافت فرمان صوتی';
         });
-        if (_isHandsFree) {
-          _startHandsFreeListening();
-        }
       }
     } catch (e) {
       if (!mounted) return;
@@ -336,18 +248,13 @@ class _MainScreenState extends State<MainScreen> {
         _statusLabel = 'خطا در پردازش فرمان';
         _errorMessage = e.toString().replaceFirst('Exception: ', '');
       });
-      if (_isHandsFree) {
-        _startHandsFreeListening();
-      }
     }
   }
 
   String _getMicHintText(MicState state) {
     switch (state) {
       case MicState.idle:
-        return _isHandsFree
-            ? 'بیدارباش «هی آوا / Hey Ava» فعال است'
-            : 'برای صحبت ضربه بزنید (با ۱.۵ ثانیه سکوت خودکار ارسال می‌شود)';
+        return 'برای صحبت ضربه بزنید (با ۱.۵ ثانیه سکوت خودکار ارسال می‌شود)';
       case MicState.recording:
         return 'در حال شنیدن... (پس از اتمام صحبت، ۱.۵ ثانیه سکوت کنید)';
       case MicState.processing:
@@ -424,62 +331,6 @@ class _MainScreenState extends State<MainScreen> {
 
               // تنها کارت پینگ مجاز در بالای صفحه
               const PingTestPanel(),
-
-              // Hands-Free Toggle Card (سوئیچ حالت شنود خودکار)
-              Container(
-                margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: _isHandsFree ? const Color(0xFF10B981) : const Color(0xFF334155),
-                    width: _isHandsFree ? 1.5 : 1.0,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      _isHandsFree ? Icons.hearing_rounded : Icons.touch_app_rounded,
-                      color: _isHandsFree ? const Color(0xFF10B981) : const Color(0xFF94A3B8),
-                      size: 22,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Text(
-                            'بیدارباش پس‌زمینه (Hey Ava / هی آوا)',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Text(
-                            _isHandsFree
-                                ? 'میکروفون آفلاین با Sherpa-ONNX در پس‌زمینه فعال است'
-                                : 'حالت لمسی (پیش‌فرض، بدون مصرف باتری)',
-                            style: TextStyle(
-                              color: _isHandsFree ? const Color(0xFF34D399) : const Color(0xFF94A3B8),
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Switch(
-                      value: _isHandsFree,
-                      activeColor: const Color(0xFF10B981),
-                      onChanged: (val) {
-                        _toggleHandsFree(val);
-                      },
-                    ),
-                  ],
-                ),
-              ),
 
               // Scrollable feedback area (فضای باز و کامل نمایش پیام‌ها و خطاها)
               Expanded(
@@ -647,35 +498,7 @@ class _MainScreenState extends State<MainScreen> {
 
                         return Column(
                           children: [
-                            if (_isHandsFree && effectiveState == MicState.idle)
-                              Container(
-                                margin: const EdgeInsets.only(bottom: 10),
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF10B981).withOpacity(0.12),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: const Color(0xFF10B981).withOpacity(0.4),
-                                  ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.graphic_eq_rounded, size: 14, color: Color(0xFF10B981)),
-                                    SizedBox(width: 6),
-                                    Text(
-                                      'شنود کلمه «هی آوا / Hey Ava» فعال است 🎙️',
-                                      style: TextStyle(
-                                        color: Color(0xFF10B981),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              )
-                            else
-                              const SizedBox(height: 6),
+                            const SizedBox(height: 6),
 
                             MicButton(
                               state: effectiveState,

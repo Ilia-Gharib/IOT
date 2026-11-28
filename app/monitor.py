@@ -1,7 +1,7 @@
 import logging
 import subprocess
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 try:
     from app.ha_client import check_ha_floor_health
@@ -96,15 +96,8 @@ def get_hardware_telemetry() -> Dict[str, Any]:
     }
 
 
-def get_network_topology(
-    *,
-    whisper_ready: bool,
-    whisper_model_size: str,
-    ollama_model: str,
-    ollama_probe_fn: Callable[[], List[str]],
-) -> List[Dict[str, Any]]:
-    """Checks real-time status of Voice Gateway <-> Whisper <-> Ollama <-> Docker Floor 1 & 2."""
-    # 1. Voice Gateway (self)
+def get_network_topology() -> List[Dict[str, Any]]:
+    """Checks real-time status of Voice Gateway <-> Docker Floor 1 & 2 Home Assistant instances."""
     nodes: List[Dict[str, Any]] = [
         {
             "id": "voice_gateway",
@@ -112,47 +105,9 @@ def get_network_topology(
             "subtitle": "FastAPI Core",
             "online": True,
             "detail": "فعال و در حال پاسخگویی",
-        },
-        {
-            "id": "whisper",
-            "label": "Whisper",
-            "subtitle": f"faster-whisper ({whisper_model_size})",
-            "online": bool(whisper_ready),
-            "detail": "مدل بارگذاری شده و آماده" if whisper_ready else "مدل بارگذاری نشده",
-        },
+        }
     ]
 
-    # 3. Ollama (qwen3.5:4b)
-    ollama_online = False
-    ollama_detail = "سرویس Ollama در دسترس نیست"
-    try:
-        available_models = ollama_probe_fn()
-        base_target = ollama_model.split(":", 1)[0].lower()
-        has_exact = ollama_model in available_models or f"{ollama_model}:latest" in available_models
-        has_base = any(m.split(":", 1)[0].lower() == base_target for m in available_models)
-        if has_exact or has_base:
-            ollama_online = True
-            ollama_detail = f"آنلاین · مدل {ollama_model} آماده"
-        elif available_models:
-            ollama_online = True
-            ollama_detail = f"سرویس آنلاین (مدل {ollama_model} نصب نیست)"
-        else:
-            ollama_online = True
-            ollama_detail = "سرویس آنلاین (بدون مدل نصب‌شده)"
-    except Exception:
-        ollama_online = False
-
-    nodes.append(
-        {
-            "id": "ollama",
-            "label": f"Ollama ({ollama_model})",
-            "subtitle": "Local LLM",
-            "online": ollama_online,
-            "detail": ollama_detail,
-        }
-    )
-
-    # 4 & 5. Docker Floor 1 (:8124) & Floor 2 (:8125)
     for floor in (1, 2):
         ha_status = check_ha_floor_health(floor)
         nodes.append(
@@ -169,21 +124,10 @@ def get_network_topology(
     return nodes
 
 
-def collect_admin_system_stats(
-    *,
-    whisper_ready: bool,
-    whisper_model_size: str,
-    ollama_model: str,
-    ollama_probe_fn: Callable[[], List[str]],
-) -> Dict[str, Any]:
+def collect_admin_system_stats() -> Dict[str, Any]:
     """Aggregates hardware telemetry and live network topology for /api/admin/system-stats."""
     return {
         "timestamp": int(time.time()),
         "hardware": get_hardware_telemetry(),
-        "topology": get_network_topology(
-            whisper_ready=whisper_ready,
-            whisper_model_size=whisper_model_size,
-            ollama_model=ollama_model,
-            ollama_probe_fn=ollama_probe_fn,
-        ),
+        "topology": get_network_topology(),
     }

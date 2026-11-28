@@ -18,25 +18,6 @@ BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-# Ensure CUDA DLLs (e.g. cublas64_12.dll from Ollama or CUDA toolkit) are found on Windows
-def _ensure_cuda_dlls() -> None:
-    cuda_candidates = [
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\lib\ollama\cuda_v12"),
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\lib\ollama\cuda_v11"),
-        r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4\bin",
-        r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.2\bin",
-    ]
-    for p in cuda_candidates:
-        if os.path.isdir(p):
-            try:
-                os.add_dll_directory(p)
-            except Exception:
-                pass
-            if p not in os.environ.get("PATH", ""):
-                os.environ["PATH"] = p + os.pathsep + os.environ.get("PATH", "")
-
-_ensure_cuda_dlls()
-
 # Load .env variables before reading host and port
 load_dotenv(BASE_DIR / ".env")
 

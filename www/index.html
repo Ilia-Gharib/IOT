@@ -1310,7 +1310,7 @@
       <div class="header-top">
         <div class="header-title">
           <h1>دستیار صوتی ساختمان هوشمند</h1>
-          <p>پردازش کاملاً محلی <bdi dir="ltr">(Whisper + Qwen 3.5 + HA)</bdi></p>
+          <p>درگاه صوتی هوشمند ساختمان (<bdi dir="ltr">AVA Gateway + HA</bdi>)</p>
         </div>
         <div class="connection-badge" id="connectionBadge">
           <span class="dot" aria-hidden="true"></span>
@@ -1355,7 +1355,7 @@
     <main class="dashboard">
       <div class="card">
         <div class="card-label">
-          <span>متن تشخیص داده شده (<bdi dir="ltr">Faster-Whisper</bdi>)</span>
+          <span>متن تشخیص داده شده</span>
         </div>
         <div class="transcript-box" id="transcriptText">دکمه میکروفون را نگه دارید و فرمان خود را بگویید...</div>
       </div>
@@ -1381,7 +1381,7 @@
 
       <div class="card">
         <div class="card-label">
-          <span>پاسخ سیستم و بازخورد صوتی (<bdi dir="ltr">Qwen 3.5 + Edge-TTS / Piper</bdi>)</span>
+          <span>پاسخ سیستم و بازخورد صوتی</span>
         </div>
         <div class="response-message" id="responseMessage" aria-live="polite">در انتظار فرمان...</div>
         <div class="response-meta ltr" id="responseMeta" dir="ltr" hidden></div>
@@ -2440,7 +2440,6 @@
       const cleanDetail = sanitizeRawTextSnippet(rawDetail, 160);
       const errorCode = typeof payload.error_code === 'string' ? payload.error_code.trim() : '';
       const stage = typeof payload.stage === 'string' ? payload.stage.trim() : '';
-      const ollamaRunning = payload.ollama_running;
       const requestedModel = typeof payload.requested_model === 'string' ? payload.requested_model.trim() : '';
       const hasAvailableModels = Array.isArray(payload.available_models);
       const availableModels = hasAvailableModels
@@ -2451,31 +2450,16 @@
       if (stage) metaParts.push(`stage:${stage}`);
       if (errorCode) metaParts.push(errorCode);
       if (requestedModel) metaParts.push(`model:${requestedModel}`);
-      if (ollamaRunning === false) metaParts.push('ollama:offline');
       if (availableModels.length > 0) metaParts.push(`available:[${availableModels.join(', ')}]`);
       if (cleanDetail) metaParts.push(cleanDetail);
       const metaText = metaParts.join(' · ');
 
-      if (ollamaRunning === false || errorCode === 'OLLAMA_UNREACHABLE') {
+      if (errorCode === 'AI_PROVIDER_NOT_CONFIGURED') {
         return createFriendlyError(
-          'سرویس هوش مصنوعی Ollama در حال اجرا نیست یا در دسترس نمی‌باشد. لطفاً سرویس Ollama را اجرا کرده و دوباره تلاش کنید.',
+          cleanDetail || 'سرویس هوش مصنوعی ابری هنوز پیکربندی نشده است.',
           metaText,
-          errorCode || 'OLLAMA_UNREACHABLE'
+          errorCode
         );
-      }
-
-      if (errorCode === 'MODEL_NOT_FOUND') {
-        const parts = [
-          requestedModel
-            ? `مدل هوش مصنوعی «${requestedModel}» در Ollama یافت نشد.`
-            : 'مدل هوش مصنوعی درخواستی در Ollama یافت نشد.'
-        ];
-        if (availableModels.length > 0) {
-          parts.push(`مدل‌های موجود: ${availableModels.join('، ')}`);
-        } else if (hasAvailableModels) {
-          parts.push('هیچ مدلی روی Ollama نصب نیست.');
-        }
-        return createFriendlyError(parts.join('\n'), metaText, errorCode);
       }
 
       const errorMessageMap = {
@@ -2483,13 +2467,11 @@
         EMPTY_AUDIO: 'فایل صوتی ارسالی خالی است. لطفاً دکمه میکروفون را نگه دارید و صحبت کنید.',
         EMPTY_TRANSCRIPT: 'صدایی تشخیص داده نشد. لطفاً نزدیک‌تر به میکروفون و واضح‌تر صحبت کنید.',
         NO_SPEECH: 'صدایی تشخیص داده نشد. لطفاً نزدیک‌تر به میکروفون و واضح‌تر صحبت کنید.',
-        STT_MODEL_NOT_INITIALIZED: 'مدل تشخیص گفتار هنوز آماده نیست. لطفاً چند لحظه دیگر دوباره تلاش کنید.',
         STT_TRANSCRIPTION_FAILED: 'تبدیل گفتار به متن با خطا مواجه شد. لطفاً دوباره صحبت کنید.',
         STT_UNEXPECTED_ERROR: 'تبدیل گفتار به متن با خطا مواجه شد. لطفاً دوباره صحبت کنید.',
         STT_FAILED: 'تبدیل گفتار به متن با خطا مواجه شد. لطفاً دوباره صحبت کنید.',
         STT_ERROR: 'تبدیل گفتار به متن با خطا مواجه شد. لطفاً دوباره صحبت کنید.',
         LLM_INVALID_JSON: 'مدل هوش مصنوعی نتوانست فرمان را به شکل معتبر تحلیل کند. لطفاً فرمان را واضح‌تر و ساده‌تر بیان کنید.',
-        OLLAMA_CHAT_ERROR: 'تحلیل فرمان توسط مدل هوش مصنوعی با خطا مواجه شد. لطفاً دوباره تلاش کنید.',
         LLM_UNEXPECTED_ERROR: 'تحلیل فرمان توسط مدل هوش مصنوعی با خطا مواجه شد. لطفاً دوباره تلاش کنید.',
         LLM_FAILED: 'تحلیل فرمان توسط مدل هوش مصنوعی با خطا مواجه شد. لطفاً دوباره تلاش کنید.',
         LLM_ERROR: 'تحلیل فرمان توسط مدل هوش مصنوعی با خطا مواجه شد. لطفاً دوباره تلاش کنید.',
@@ -2847,13 +2829,13 @@
       resetTelemetryDisplay();
 
       // نمایش مراحل پردازش در رابط کاربری
-      setUIState('transcribing', 'در حال تبدیل گفتار به متن (Whisper)...', 'TRANSCRIBING');
+      setUIState('transcribing', 'در حال تبدیل گفتار به متن...', 'TRANSCRIBING');
       setResponseMessage('در حال پردازش فرمان...');
       setResponseMeta('');
 
       stageTimers.push(setTimeout(() => {
         if (canUseVoiceController() && isProcessing) {
-          setUIState('reasoning', 'تحلیل فرمان در مدل محلی (Qwen 3.5)...', 'REASONING');
+          setUIState('reasoning', 'در حال تحلیل فرمان صوتی...', 'REASONING');
         }
       }, 1100));
 
@@ -2995,7 +2977,7 @@
 
         const baseMessage = data.initial_reply || data.reply || cmd.ack_message || cmd.success_message || 'فرمان با موفقیت پردازش شد.';
 
-        // اعتبارسنجی آدرس صوت و پشتیبانی از موتور ترکیبی Edge-TTS / Piper
+        // اعتبارسنجی آدرس صوت پاسخ
         const ttsFailed = Boolean(data.tts_status && data.tts_status.ok === false);
         const rawAudioUrl = typeof data.audio_url === 'string' ? data.audio_url.trim() : '';
         const safeAudioUrl = validateAudioUrl(rawAudioUrl);
@@ -3020,12 +3002,7 @@
         }
 
         setResponseMessage(baseMessage, 'is-success');
-        const ttsEngine = data.tts_status && data.tts_status.engine ? String(data.tts_status.engine) : '';
-        if (ttsEngine === 'piper-offline' || ttsEngine === 'disk-cache') {
-          setResponseMeta(`TTS: ${ttsEngine} (${data.tts_status.voice || 'piper'})`);
-        } else {
-          setResponseMeta('');
-        }
+        setResponseMeta('');
         enqueueAudio(safeAudioUrl, baseMessage);
         if (currentController.signal.aborted || !canUseVoiceController()) return;
       } catch (err) {

@@ -1,34 +1,10 @@
-import os
-
-# Ensure CUDA DLLs (e.g. cublas64_12.dll from Ollama or CUDA toolkit) are found by ctranslate2 / Faster-Whisper
-def _ensure_cuda_dlls() -> None:
-    cuda_candidates = [
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\lib\ollama\cuda_v12"),
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\lib\ollama\cuda_v11"),
-        r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4\bin",
-        r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.2\bin",
-    ]
-    for p in cuda_candidates:
-        if os.path.isdir(p):
-            try:
-                os.add_dll_directory(p)
-            except Exception:
-                pass
-            if p not in os.environ.get("PATH", ""):
-                os.environ["PATH"] = p + os.pathsep + os.environ.get("PATH", "")
-
-_ensure_cuda_dlls()
-
-# Force offline mode for Hugging Face and Transformers if models already cached
-# os.environ["HF_HUB_OFFLINE"] = "1"
-# os.environ["TRANSFORMERS_OFFLINE"] = "1"
-
 import asyncio
 import hashlib
 import inspect
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import shutil
@@ -59,21 +35,13 @@ try:
     from app.ai_provider import (
         COMMON_ERROR_TTS_PHRASES,
         LLMServiceError,
-        OllamaServiceError,
         STTServiceError,
         TTS_UNAVAILABLE_MESSAGE,
         extract_json_from_llm,
         generate_intent,
-        initialize_local_stt,
-        initialize_local_tts,
-        is_whisper_ready,
-        load_ai_config,
-        prewarm_common_error_tts_cache,
-        probe_ollama_models,
         sanitize_chat_reply,
         synthesize_speech,
         transcribe_audio,
-        warmup_local_llm,
     )
     from app.auth import (
         MAX_PASSWORD_LENGTH,
@@ -122,21 +90,13 @@ except ImportError:
         from ai_provider import (
             COMMON_ERROR_TTS_PHRASES,
             LLMServiceError,
-            OllamaServiceError,
             STTServiceError,
             TTS_UNAVAILABLE_MESSAGE,
             extract_json_from_llm,
             generate_intent,
-            initialize_local_stt,
-            initialize_local_tts,
-            is_whisper_ready,
-            load_ai_config,
-            prewarm_common_error_tts_cache,
-            probe_ollama_models,
             sanitize_chat_reply,
             synthesize_speech,
             transcribe_audio,
-            warmup_local_llm,
         )
         from auth import (
             MAX_PASSWORD_LENGTH,
@@ -184,21 +144,13 @@ except ImportError:
         from .ai_provider import (
             COMMON_ERROR_TTS_PHRASES,
             LLMServiceError,
-            OllamaServiceError,
             STTServiceError,
             TTS_UNAVAILABLE_MESSAGE,
             extract_json_from_llm,
             generate_intent,
-            initialize_local_stt,
-            initialize_local_tts,
-            is_whisper_ready,
-            load_ai_config,
-            prewarm_common_error_tts_cache,
-            probe_ollama_models,
             sanitize_chat_reply,
             synthesize_speech,
             transcribe_audio,
-            warmup_local_llm,
         )
         from .auth import (
             MAX_PASSWORD_LENGTH,
@@ -252,16 +204,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger("SmartBuildingVoiceGateway")
 
-WHISPER_MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "large-v3-turbo").strip() or "large-v3-turbo"
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b").strip() or "qwen3.5:4b"
-OLLAMA_FALLBACK_ENABLED = os.getenv("OLLAMA_FALLBACK_ENABLED", "false").strip().lower() == "true"
-OLLAMA_LIST_TIMEOUT = float(os.getenv("OLLAMA_LIST_TIMEOUT", "5.0"))
-OLLAMA_CHAT_TIMEOUT = float(os.getenv("OLLAMA_CHAT_TIMEOUT", "60.0"))
-
-TTS_VOICE = os.getenv("TTS_VOICE", "fa_IR-amir-medium").strip() or "fa_IR-amir-medium"
-TTS_TIMEOUT_SECONDS = float(os.getenv("TTS_TIMEOUT_SECONDS", "12.0"))
-PIPER_MODEL_NAME = os.getenv("PIPER_MODEL_NAME", "fa_IR-amir-medium").strip() or "fa_IR-amir-medium"
-PIPER_MODELS_DIR = Path(os.getenv("PIPER_MODELS_DIR", str(BASE_DIR / "storage" / "models")))
 TTS_CACHE_DIR = Path(os.getenv("TTS_CACHE_DIR", str(BASE_DIR / "storage" / "cache")))
 
 MAX_AUDIO_UPLOAD_BYTES = int(os.getenv("MAX_AUDIO_UPLOAD_BYTES", str(10 * 1024 * 1024)))
@@ -405,27 +347,9 @@ def _apply_security_headers(response: Response) -> Response:
 
 
 # ---------------------------------------------------------------------------
-# AI Provider Compatibility Wrappers (Logic resides in app/ai_provider.py)
+# AI Provider Helpers (Logic resides in app/ai_provider.py)
 # ---------------------------------------------------------------------------
 _sanitize_chat_reply = sanitize_chat_reply
-
-
-def transcribe_persian_audio(audio_path: Path) -> str:
-    return transcribe_audio(audio_path)
-
-
-def reason_with_qwen(
-    transcript: str,
-    default_floor: int = 1,
-    pending_context: Optional[str] = None,
-    floor_entities: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    return generate_intent(
-        transcript=transcript,
-        default_floor=default_floor,
-        pending_context=pending_context,
-        floor_entities=floor_entities,
-    )
 
 
 def _format_ha_success_report(command_data: LLMCommandSchema, ha_result: Dict[str, Any]) -> str:
@@ -601,16 +525,8 @@ def _format_tts_error_label(exc: Exception) -> str:
     return f"TTS error ({type(exc).__name__})"
 
 
-async def synthesize_persian_tts(
-    text: str,
-    output_stem_path: Path,
-    allow_cache_hit: bool = True,
-) -> Dict[str, Any]:
-    return await synthesize_speech(text, output_stem_path, allow_cache_hit=allow_cache_hit)
-
-
 async def _prepare_user_audio_response(text: str, username: str) -> Tuple[Optional[str], Dict[str, Any]]:
-    """Synthesizes (or retrieves cached) TTS audio and registers owner-isolated /play-response?id=..."""
+    """Synthesizes TTS audio and registers owner-isolated /play-response?id=..."""
     response_id = secrets.token_hex(16)
     output_stem = TEMP_AUDIO_DIR / f"response_{response_id}"
     _ensure_temp_audio_dir()
@@ -620,7 +536,6 @@ async def _prepare_user_audio_response(text: str, username: str) -> Tuple[Option
         _register_audio_owner(response_id, username)
         wav_latest, mp3_latest = _get_user_latest_audio_paths(username)
         target_latest = wav_latest if out_path.suffix.lower() == ".wav" else mp3_latest
-        # Remove stale opposite-format latest file so replay always gets the newest response
         opposite_latest = mp3_latest if out_path.suffix.lower() == ".wav" else wav_latest
         try:
             opposite_latest.unlink(missing_ok=True)
@@ -643,28 +558,6 @@ async def lifespan(app: FastAPI):
     ensure_users_file()
     validate_startup_auth_config()
 
-    try:
-        import huggingface_hub.utils.logging as hf_logging
-        hf_logging.set_verbosity_info()
-    except Exception:
-        pass
-
-    ai_cfg = load_ai_config()
-    logger.info(
-        f"AI Provider Config: LLM={ai_cfg.llm_provider}, STT={ai_cfg.stt_provider}, "
-        f"TTS={ai_cfg.tts_provider}, fallback_to_local={ai_cfg.fallback_to_local}"
-    )
-
-    if ai_cfg.stt_provider == "local" or ai_cfg.fallback_to_local:
-        await asyncio.to_thread(initialize_local_stt)
-
-    if ai_cfg.tts_provider == "local" or ai_cfg.fallback_to_local:
-        await asyncio.to_thread(initialize_local_tts)
-        asyncio.create_task(prewarm_common_error_tts_cache())
-
-    # Warm-up local Ollama model in background when local LLM or fallback is enabled
-    asyncio.create_task(warmup_local_llm())
-
     yield
 
     shutil.rmtree(TEMP_AUDIO_DIR, ignore_errors=True)
@@ -672,7 +565,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Smart Building Local Voice Control Gateway",
+    title="Smart Building Voice Control Gateway",
     version="2.0.0",
     lifespan=lifespan,
 )
@@ -830,17 +723,10 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 @app.get("/api/health")
 @app.get("/health")
 async def health_check():
-    ai_cfg = load_ai_config()
     return {
         "status": "healthy",
         "service": "smart-building-voice-gateway",
         "version": "2.0.0",
-        "ai_providers": {
-            "llm": ai_cfg.llm_provider,
-            "stt": ai_cfg.stt_provider,
-            "tts": ai_cfg.tts_provider,
-            "fallback_to_local": ai_cfg.fallback_to_local,
-        },
         "timestamp": time.time(),
     }
 
@@ -1061,14 +947,7 @@ async def get_current_user_profile(auth_user: AuthUser = Depends(require_authent
 # ---------------------------------------------------------------------------
 @app.get("/api/admin/system-stats")
 async def admin_system_stats(admin_user: AuthUser = Depends(require_admin_user)):
-    ai_cfg = load_ai_config()
-    stats = await asyncio.to_thread(
-        collect_admin_system_stats,
-        whisper_ready=is_whisper_ready(),
-        whisper_model_size=ai_cfg.whisper_model_size,
-        ollama_model=ai_cfg.ollama_model,
-        ollama_probe_fn=probe_ollama_models,
-    )
+    stats = await asyncio.to_thread(collect_admin_system_stats)
     return JSONResponse(status_code=200, content=stats, headers=NO_STORE_HEADERS)
 
 
@@ -1283,7 +1162,7 @@ async def process_audio(request: Request):
                 await asyncio.to_thread(tmp_file.write, chunk)
                 chunk = await audio_obj.read(65536)
 
-        # 1. STT via AI Provider (Local Faster-Whisper or Cloud API + Fallback)
+        # 1. STT via Cloud AI Provider
         current_stage = "stt"
         transcript = ""
         try:
@@ -1366,21 +1245,16 @@ async def process_audio(request: Request):
             pending_context = str(pending_event.get("message") or "").strip()
             logger.info(f"Injecting pending context for '{auth_user.username}': {sanitize_for_log(pending_context, 100)}")
 
-        # 4. LLM Reasoning via AI Provider (Cloud API or Local Ollama + Automatic Local Fallback)
+        # 4. LLM Reasoning via Cloud AI Provider
         current_stage = "llm"
         user_floor = auth_user.floor if isinstance(auth_user.floor, int) else auth_user.default_floor
         try:
             decision = await asyncio.to_thread(
                 generate_intent, transcript, user_floor, pending_context
             )
-        except OllamaServiceError as llm_err:
-            err_phrase_key = (
-                "ollama_offline"
-                if str(llm_err.error_code or "").startswith("OLLAMA")
-                else "llm_offline"
-            )
+        except LLMServiceError as llm_err:
             err_audio_url, _ = await _prepare_user_audio_response(
-                COMMON_ERROR_TTS_PHRASES.get(err_phrase_key, COMMON_ERROR_TTS_PHRASES["ollama_offline"]),
+                COMMON_ERROR_TTS_PHRASES["llm_offline"],
                 auth_user.username,
             )
             return build_error_response(
@@ -1388,7 +1262,6 @@ async def process_audio(request: Request):
                 detail=llm_err.detail,
                 stage="llm",
                 error_code=llm_err.error_code,
-                ollama_running=llm_err.ollama_running,
                 requested_model=llm_err.requested_model,
                 available_models=llm_err.available_models,
                 audio_url=err_audio_url,
@@ -1396,7 +1269,7 @@ async def process_audio(request: Request):
             )
 
         intent = decision.get("intent", "chat")
-        model_used = decision.get("model_used") or load_ai_config().cloud_llm_model or OLLAMA_MODEL
+        model_used = decision.get("model_used") or "unconfigured"
 
         # 5. Branch: General Conversation (Chat)
         if intent == "chat":
@@ -1530,7 +1403,7 @@ async def play_response(
     id: Optional[str] = Query(default=None),
     auth_user: AuthUser = Depends(require_authenticated_user),
 ):
-    """Streams owner-isolated WAV (100% offline Piper TTS) or cached audio response back to client."""
+    """Streams owner-isolated WAV or MP3 audio response back to client."""
     if id is not None:
         if not re.fullmatch(r"[a-fA-F0-9]{1,32}", id):
             return build_error_response(

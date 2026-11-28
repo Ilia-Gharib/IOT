@@ -11,7 +11,6 @@ class StorageService {
   static const String _keyUserJson = 'auth_user_json';
   static const String _keyLastUsername = 'last_username';
   static const String _keyUserFloor = 'user_floor';
-  static const String _keyHandsFree = 'hands_free_enabled';
   static const String _keyConnectionMode = 'network_connection_mode';
 
   static const String modeAuto = 'auto';
@@ -139,16 +138,6 @@ class StorageService {
   static Future<String> getLastUsername() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_keyLastUsername) ?? 'ilia';
-  }
-
-  static Future<bool> getHandsFree() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_keyHandsFree) ?? false;
-  }
-
-  static Future<void> setHandsFree(bool value) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keyHandsFree, value);
   }
 
   static Future<void> clearAuth() async {
