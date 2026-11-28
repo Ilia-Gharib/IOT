@@ -17,7 +17,7 @@ logger = logging.getLogger("SmartBuildingVoiceGateway.HA")
 # ---------------------------------------------------------------------------
 HA_OFFLINE_PERSIAN_MESSAGE = "ارتباط با سیستم هوشمند این طبقه قطع است و در حال حاضر دسترسی ندارم."
 
-ALLOWED_DOMAINS: Set[str] = {"light", "switch", "climate", "cover", "fan", "number", "select"}
+ALLOWED_DOMAINS: Set[str] = {"light", "switch", "climate", "cover", "fan", "number", "select", "scene", "script"}
 ALLOWED_SERVICES_BY_DOMAIN: Dict[str, Set[str]] = {
     "light": {"turn_on", "turn_off", "toggle"},
     "switch": {"turn_on", "turn_off", "toggle"},
@@ -26,6 +26,8 @@ ALLOWED_SERVICES_BY_DOMAIN: Dict[str, Set[str]] = {
     "climate": {"turn_on", "turn_off", "toggle", "set_temperature", "set_hvac_mode"},
     "number": {"set_value"},
     "select": {"select_option"},
+    "scene": {"turn_on"},
+    "script": {"turn_on"},
 }
 FORBIDDEN_TARGET_KEYS: Set[str] = {
     "entity_id",
@@ -71,7 +73,7 @@ def get_ha_instance_config(floor: int) -> Dict[str, str]:
             or os.getenv("HA_FLOOR2_TOKEN", "").strip()
         )
         return {"url": url, "token": token}
-    if floor in (3, 4):
+    if floor in (3, 4, 5):
         url = os.getenv(f"HA_FLOOR{floor}_URL", "").strip()
         token = os.getenv(f"HA_TOKEN_FLOOR{floor}", "").strip() or os.getenv(f"HA_FLOOR{floor}_TOKEN", "").strip()
         return {"url": url, "token": token}
@@ -187,9 +189,9 @@ class HAServiceError(Exception):
 # Strict Pydantic Schema for LLM Home Assistant Commands
 # ---------------------------------------------------------------------------
 class LLMCommandSchema(BaseModel):
-    floor: int = Field(default=1, ge=1, le=4, description="Target floor number: 1, 2, 3, or 4")
-    domain: Literal["light", "switch", "climate", "cover", "fan", "number", "select"] = Field(
-        description="Home Assistant domain: light, switch, climate, cover, fan, number, select"
+    floor: int = Field(default=1, ge=1, le=5, description="Target floor number: 1 to 5")
+    domain: Literal["light", "switch", "climate", "cover", "fan", "number", "select", "scene", "script"] = Field(
+        description="Home Assistant domain: light, switch, climate, cover, fan, number, select, scene, script"
     )
     service: str = Field(min_length=1, description="Home Assistant service")
     entity_id: str = Field(min_length=1, description="Full Home Assistant entity_id, e.g., light.living_room")

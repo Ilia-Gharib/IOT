@@ -564,6 +564,20 @@ def init_db() -> None:
                     )
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS voice_transcripts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        session_id TEXT NOT NULL,
+                        username TEXT NOT NULL,
+                        floor_number INTEGER NOT NULL,
+                        role TEXT NOT NULL,
+                        text TEXT NOT NULL,
+                        metadata_json TEXT DEFAULT '{}',
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
 
                 # Seed default floors if empty
                 cur = conn.execute("SELECT COUNT(*) FROM floors")
@@ -685,6 +699,95 @@ def ensure_users_file() -> Path:
         registry = get_user_registry(force_reload=False)
         _write_users_payload_atomic([_record_to_dict(u) for u in registry.values()], USERS_FILE)
     return USERS_FILE
+
+
+def save_voice_transcript(
+    *,
+    session_id: str,
+    username: str,
+    floor_number: int,
+    role: str,
+    text: str,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[int]:
+    """Persists input/output voice transcripts and tool events into SQLite (storage/ava_bms.db)."""
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return None
+    clean_role = role.strip().lower() if role else "user"
+    if clean_role not in ("user", "assistant", "tool"):
+        clean_role = "user"
+    meta_str = json.dumps(metadata or {}, ensure_ascii=False)
+
+    init_db()
+    with _db_lock:
+        conn = get_db_connection()
+        try:
+            with conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO voice_transcripts (session_id, username, floor_number, role, text, metadata_json)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (session_id, username, int(floor_number), clean_role, clean_text, meta_str),
+                )
+                return int(cur.lastrowid) if cur.lastrowid is not None else None
+        finally:
+            conn.close()
+
+
+def list_voice_transcripts(
+    username: Optional[str] = None,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """Fetches recent voice transcripts from SQLite, optionally filtered by username."""
+    safe_limit = max(1, min(200, int(limit)))
+    init_db()
+    with _db_lock:
+        conn = get_db_connection()
+        try:
+            if username:
+                cur = conn.execute(
+                    """
+                    SELECT id, session_id, username, floor_number, role, text, metadata_json, created_at
+                    FROM voice_transcripts
+                    WHERE username = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (username, safe_limit),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT id, session_id, username, floor_number, role, text, metadata_json, created_at
+                    FROM voice_transcripts
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (safe_limit,),
+                )
+            rows = []
+            for r in cur.fetchall():
+                try:
+                    meta = json.loads(r["metadata_json"] or "{}")
+                except Exception:
+                    meta = {}
+                rows.append(
+                    {
+                        "id": r["id"],
+                        "session_id": r["session_id"],
+                        "username": r["username"],
+                        "floor_number": r["floor_number"],
+                        "role": r["role"],
+                        "text": r["text"],
+                        "metadata": meta,
+                        "created_at": r["created_at"],
+                    }
+                )
+            return rows
+        finally:
+            conn.close()
 
 
 def get_all_floors() -> List[Dict[str, Any]]:

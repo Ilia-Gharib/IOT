@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -64,6 +64,7 @@ try:
         get_user_by_email,
         get_user_registry,
         list_users_public,
+        list_voice_transcripts,
         record_login_failure,
         register_resident,
         request_password_reset_otp,
@@ -85,6 +86,7 @@ try:
         get_floor_entities_summary,
     )
     from app.monitor import collect_admin_system_stats
+    from app.services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config
 except ImportError:
     try:
         from ai_provider import (
@@ -119,6 +121,7 @@ except ImportError:
             get_user_by_email,
             get_user_registry,
             list_users_public,
+            list_voice_transcripts,
             record_login_failure,
             register_resident,
             request_password_reset_otp,
@@ -140,6 +143,7 @@ except ImportError:
             get_floor_entities_summary,
         )
         from monitor import collect_admin_system_stats
+        from services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config
     except ImportError:
         from .ai_provider import (
             COMMON_ERROR_TTS_PHRASES,
@@ -173,6 +177,7 @@ except ImportError:
             get_user_by_email,
             get_user_registry,
             list_users_public,
+            list_voice_transcripts,
             record_login_failure,
             register_resident,
             request_password_reset_otp,
@@ -194,6 +199,7 @@ except ImportError:
             get_floor_entities_summary,
         )
         from .monitor import collect_admin_system_stats
+        from .services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config
 
 # ---------------------------------------------------------------------------
 # Logging & Core Configuration
@@ -723,10 +729,15 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 @app.get("/api/health")
 @app.get("/health")
 async def health_check():
+    live_cfg = load_gemini_live_config()
     return {
         "status": "healthy",
         "service": "smart-building-voice-gateway",
         "version": "2.0.0",
+        "ai_engine": "gemini-live",
+        "model": live_cfg.model,
+        "voice": live_cfg.voice_name,
+        "api_version": live_cfg.api_version,
         "timestamp": time.time(),
     }
 
@@ -1500,6 +1511,47 @@ async def get_pending_event(auth_user: AuthUser = Depends(require_authenticated_
         },
         headers=NO_STORE_HEADERS,
     )
+
+
+@app.get("/api/transcripts")
+async def get_voice_transcripts(
+    limit: int = Query(default=50, ge=1, le=200),
+    auth_user: AuthUser = Depends(require_authenticated_user),
+):
+    """Returns persisted SQLite voice conversation transcripts scoped by user/role."""
+    target_user = None if auth_user.role == "admin" else auth_user.username
+    items = await asyncio.to_thread(list_voice_transcripts, target_user, limit)
+    return JSONResponse(
+        status_code=200,
+        content={"ok": True, "count": len(items), "transcripts": items},
+        headers=NO_STORE_HEADERS,
+    )
+
+
+async def _authenticate_websocket(websocket: WebSocket) -> Optional[AuthUser]:
+    """Fail-closed Bearer/JWT authenticator for WebSocket /ws/live connections."""
+    auth_header = websocket.headers.get("authorization", "").strip()
+    if not auth_header:
+        query_token = websocket.query_params.get("token", "").strip()
+        if query_token:
+            auth_header = f"Bearer {query_token}"
+    try:
+        return authenticate_bearer_header(auth_header)
+    except GatewayAuthError as exc:
+        logger.warning(f"Rejected WebSocket connection ({exc.error_code}) on {websocket.url.path}")
+        await websocket.close(code=1008, reason=exc.error_code)
+        return None
+
+
+@app.websocket("/ws/live")
+@app.websocket("/ws/voice")
+async def gemini_live_websocket_endpoint(websocket: WebSocket):
+    """Bidirectional Gemini Live audio/text/tool-calling WebSocket endpoint."""
+    auth_user = await _authenticate_websocket(websocket)
+    if auth_user is None:
+        return
+    bridge = GeminiLiveWebSocketBridge(websocket, auth_user)
+    await bridge.run()
 
 
 def _resolve_listen_port(host: str, requested_port: int) -> int:
