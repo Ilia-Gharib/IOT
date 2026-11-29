@@ -692,7 +692,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 8),
             const Text(
-              'AVA 10',
+              'AVA 12',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 16,

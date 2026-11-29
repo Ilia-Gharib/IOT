@@ -1,0 +1,22 @@
+services:
+  ha-floor1:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: ava-ha-floor1
+    restart: unless-stopped
+    ports:
+      - "8124:8123"
+    volumes:
+      - ./ha-floor1:/config
+    environment:
+      - TZ=Asia/Tehran
+
+  ha-floor2:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: ava-ha-floor2
+    restart: unless-stopped
+    ports:
+      - "8125:8123"
+    volumes:
+      - ./ha-floor2:/config
+    environment:
+      - TZ=Asia/Tehran

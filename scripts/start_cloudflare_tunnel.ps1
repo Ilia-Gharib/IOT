@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # scripts/start_cloudflare_tunnel.ps1
 # Cloudflare Tunnel Manager with Persistent HTTP/2 Protocol
 # Automatically provisions high-speed HTTPS public access for http://127.0.0.1:8000
@@ -40,6 +40,7 @@ if (Test-Path $envFile) {
 }
 
 $cfToken = [System.Environment]::GetEnvironmentVariable("CLOUDFLARE_TUNNEL_TOKEN")
+$cfPublicUrl = [System.Environment]::GetEnvironmentVariable("CLOUDFLARE_PUBLIC_URL")
 $localPort = [System.Environment]::GetEnvironmentVariable("PORT")
 if (-not $localPort) { $localPort = "8000" }
 $localTarget = "http://127.0.0.1:$localPort"
@@ -175,7 +176,9 @@ if (-not $skipLaunch) {
         if (Test-Path $logFile) {
             try {
                 $logContent = Get-Content -Path $logFile -Raw -ErrorAction SilentlyContinue
-                if (-not $activeUrl -and $logContent -match '(https://(?!api\.)[a-zA-Z0-9-]+\.trycloudflare\.com)') {
+                if ($hasToken -and $cfPublicUrl -and $cfPublicUrl -match '^https://') {
+                    $activeUrl = $cfPublicUrl.Trim()
+                } elseif (-not $activeUrl -and $logContent -match '(https://(?!api\.)[a-zA-Z0-9-]+\.trycloudflare\.com)') {
                     $activeUrl = $matches[1]
                 }
                 if ($logContent -match 'Registered tunnel connection|Registered connection') {

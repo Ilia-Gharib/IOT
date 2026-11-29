@@ -238,7 +238,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 16),
                   const Text(
-                    'AVA 10',
+                    'AVA 12',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: Colors.white,
@@ -249,7 +249,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    'دستیار صوتی هوشمند آوا (نسخه ۱۰ ابری)',
+                    'دستیار صوتی هوشمند آوا (نسخه ۱۲ ابری)',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: Color(0xFF94A3B8),

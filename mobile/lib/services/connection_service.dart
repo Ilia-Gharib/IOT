@@ -12,12 +12,16 @@ class PingResult {
   final int latencyMs;
   final String message;
   final int? statusCode;
+  final String? testedUrl;
+  final String? details;
 
   const PingResult({
     required this.success,
     required this.latencyMs,
     required this.message,
     this.statusCode,
+    this.testedUrl,
+    this.details,
   });
 }
 
@@ -131,7 +135,7 @@ class ConnectionService {
       final localUrl = await StorageService.getLocalUrl();
       final targetLocal = localUrl.isNotEmpty ? localUrl : defaultLocalUrl;
 
-      // تست سریع هات‌اسپات/آدرس محلی با مهلت ۱.۲ ثانیه
+      // تست سریع هات‌اسپات/آدرس محلی ذخیره شده با مهلت ۱.۲ ثانیه
       final localSuccess = await _pingHealth(targetLocal, const Duration(milliseconds: 1200));
       if (localSuccess) {
         _activeBaseUrl = _cleanUrl(targetLocal);
@@ -139,24 +143,21 @@ class ConnectionService {
         _consecutiveFailures = 0;
         _isChecking = false;
         unawaited(syncGatewayInfo(targetLocal));
-        debugPrint('[ConnectionService] قفل چسبنده روی حالت محلی (هات‌اسپات): $_activeBaseUrl');
+        debugPrint('[ConnectionService] قفل چسبنده روی حالت محلی: $_activeBaseUrl');
         return;
       }
 
-      // کشف خودکار لپ‌تاپ روی وای‌فای خانگی (حتی بدون اینترنت) از طریق UDP Broadcast
-      final discoveredLanUrl = await _discoverLanGateway(timeout: const Duration(milliseconds: 1200));
+      // کشف هوشمند لپ‌تاپ روی وای‌فای خانگی (UDP Broadcast + Subnet /24 Fast Parallel HTTP Probe)
+      final discoveredLanUrl = await _discoverLanGateway();
       if (discoveredLanUrl != null) {
-        final lanOk = await _pingHealth(discoveredLanUrl, const Duration(milliseconds: 1200));
-        if (lanOk) {
-          _activeBaseUrl = discoveredLanUrl;
-          await StorageService.setLocalUrl(discoveredLanUrl);
-          modeNotifier.value = ConnectionMode.local;
-          _consecutiveFailures = 0;
-          _isChecking = false;
-          unawaited(syncGatewayInfo(discoveredLanUrl));
-          debugPrint('[ConnectionService] کشف خودکار وای‌فای لوکال: $_activeBaseUrl');
-          return;
-        }
+        _activeBaseUrl = discoveredLanUrl;
+        await StorageService.setLocalUrl(discoveredLanUrl);
+        modeNotifier.value = ConnectionMode.local;
+        _consecutiveFailures = 0;
+        _isChecking = false;
+        unawaited(syncGatewayInfo(discoveredLanUrl));
+        debugPrint('[ConnectionService] کشف خودکار وای‌فای لوکال: $_activeBaseUrl');
+        return;
       }
 
       // سرور محلی در دسترس نیست؛ قفل روی کلودفلر
@@ -371,7 +372,7 @@ class ConnectionService {
     } catch (_) {}
   }
 
-  /// تست پینگ دستی با محاسبه زمان رفت و برگشت (Latency in ms)
+  /// تست پینگ دستی با محاسبه زمان رفت و برگشت و خواندن وضعیت Gemini و Home Assistant
   Future<PingResult> pingEndpoint(String baseUrl, {Duration timeout = const Duration(seconds: 4)}) async {
     final clean = _cleanUrl(baseUrl);
     if (clean.isEmpty) {
@@ -384,27 +385,33 @@ class ConnectionService {
 
     final stopwatch = Stopwatch()..start();
     try {
-      final uri = Uri.parse('$clean/health');
-      final resp = await http.get(uri).timeout(timeout);
+      final apiUri = Uri.parse('$clean/api/health');
+      http.Response resp = await http.get(apiUri).timeout(timeout);
+      if (resp.statusCode != 200) {
+        resp = await http.get(Uri.parse('$clean/health')).timeout(timeout);
+      }
       stopwatch.stop();
 
       if (resp.statusCode == 200) {
-        return PingResult(
-          success: true,
-          latencyMs: stopwatch.elapsedMilliseconds,
-          message: 'پاسخ موفق (${stopwatch.elapsedMilliseconds} ms)',
-          statusCode: 200,
-        );
-      }
+        String? healthSummary;
+        try {
+          final jsonMap = jsonDecode(utf8.decode(resp.bodyBytes));
+          if (jsonMap is Map<String, dynamic>) {
+            final gemOk = jsonMap['gemini_configured'] == true;
+            final f1 = jsonMap['ha_floor1'] is Map ? (jsonMap['ha_floor1']['online'] == true) : false;
+            final f2 = jsonMap['ha_floor2'] is Map ? (jsonMap['ha_floor2']['online'] == true) : false;
+            healthSummary =
+                'Gemini: ${gemOk ? "آماده" : "کلید ثبت نشده"} · HA ط۱: ${f1 ? "متصل" : "آفلاین"} · HA ط۲: ${f2 ? "متصل" : "آفلاین"}';
+          }
+        } catch (_) {}
 
-      final apiUri = Uri.parse('$clean/api/health');
-      final apiResp = await http.get(apiUri).timeout(timeout);
-      if (apiResp.statusCode == 200) {
         return PingResult(
           success: true,
           latencyMs: stopwatch.elapsedMilliseconds,
           message: 'پاسخ موفق (${stopwatch.elapsedMilliseconds} ms)',
           statusCode: 200,
+          testedUrl: clean,
+          details: healthSummary,
         );
       }
 
@@ -413,6 +420,7 @@ class ConnectionService {
         latencyMs: stopwatch.elapsedMilliseconds,
         message: 'خطای سرور: HTTP ${resp.statusCode}',
         statusCode: resp.statusCode,
+        testedUrl: clean,
       );
     } on TimeoutException {
       stopwatch.stop();
@@ -420,6 +428,7 @@ class ConnectionService {
         success: false,
         latencyMs: stopwatch.elapsedMilliseconds,
         message: 'خطای مهلت زمانی (Timeout)',
+        testedUrl: clean,
       );
     } on SocketException catch (e) {
       stopwatch.stop();
@@ -427,6 +436,7 @@ class ConnectionService {
         success: false,
         latencyMs: stopwatch.elapsedMilliseconds,
         message: 'خطای شبکه: ${e.message}',
+        testedUrl: clean,
       );
     } catch (e) {
       stopwatch.stop();
@@ -434,26 +444,39 @@ class ConnectionService {
         success: false,
         latencyMs: stopwatch.elapsedMilliseconds,
         message: 'خطا در ارتباط: ${e.toString().replaceAll("Exception: ", "")}',
+        testedUrl: clean,
       );
     }
   }
 
-  /// تست دسترسی آفلاین (هات‌اسپات) -> http://192.168.137.1:8000/health
+  /// تست دسترسی آفلاین (شبکه محلی وای‌فای / هات‌اسپات) با کشف خودکار آی‌پی لپ‌تاپ
   Future<PingResult> pingOffline() async {
     final localUrl = await StorageService.getLocalUrl();
-    final target = localUrl.isNotEmpty ? localUrl : defaultLocalUrl;
-    final res = await pingEndpoint(target, timeout: const Duration(seconds: 2));
+    final candidate = localUrl.isNotEmpty ? localUrl : defaultLocalUrl;
+    var res = await pingEndpoint(candidate, timeout: const Duration(milliseconds: 1400));
+    if (!res.success) {
+      final discovered = await _discoverLanGateway();
+      if (discovered != null && discovered != _cleanUrl(candidate)) {
+        res = await pingEndpoint(discovered, timeout: const Duration(milliseconds: 1500));
+        if (res.success) {
+          await StorageService.setLocalUrl(discovered);
+          _activeBaseUrl = discovered;
+        }
+      }
+    }
     if (res.success) {
-      unawaited(syncGatewayInfo(target));
+      unawaited(syncGatewayInfo(res.testedUrl ?? candidate));
     }
     return res;
   }
 
-  /// تست دسترسی آنلاین (اینترنت) -> کلودفلر
-  Future<PingResult> pingOnline() async {
-    final remoteUrl = await StorageService.getRemoteUrl();
+  /// تست دسترسی آنلاین (اینترنت / کلودفلر)
+  Future<PingResult> pingOnline({String? overrideRemoteUrl}) async {
+    final remoteUrl = overrideRemoteUrl?.trim().isNotEmpty == true
+        ? overrideRemoteUrl!.trim()
+        : await StorageService.getRemoteUrl();
     final target = remoteUrl.isNotEmpty ? remoteUrl : defaultRemoteUrl;
-    return pingEndpoint(target, timeout: const Duration(seconds: 4));
+    return pingEndpoint(target, timeout: const Duration(seconds: 5));
   }
 
   /// تست اختصاصی اتصال آنلاین
@@ -468,15 +491,18 @@ class ConnectionService {
 
     final ping = await pingEndpoint(trimmed, timeout: const Duration(seconds: 5));
     if (ping.success) {
+      final urlPart = ping.testedUrl != null ? '\nآدرس: ${ping.testedUrl}' : '';
+      final detailPart = ping.details != null ? '\n${ping.details}' : '';
       return RemoteTestResult(
         success: true,
-        message: '✅ اتصال آنلاین برقرار و تایید شد (${ping.latencyMs} ms)',
+        message: '✅ اتصال آنلاین برقرار و تایید شد (${ping.latencyMs} ms)$urlPart$detailPart',
         statusCode: ping.statusCode,
       );
     } else {
+      final urlPart = ping.testedUrl != null ? '\nآدرس: ${ping.testedUrl}' : '';
       return RemoteTestResult(
         success: false,
-        message: '❌ عدم برقراری ارتباط آنلاین: ${ping.message}',
+        message: '❌ عدم برقراری ارتباط آنلاین: ${ping.message}$urlPart',
         statusCode: ping.statusCode,
       );
     }
@@ -511,8 +537,55 @@ class ConnectionService {
     return s;
   }
 
-  /// کشف خودکار سرور آوا در شبکه وای‌فای محلی (حتی بدون اینترنت) از طریق UDP Broadcast روی پورت 8001
-  Future<String?> _discoverLanGateway({Duration timeout = const Duration(milliseconds: 1200)}) async {
+  /// کشف هوشمند سرور آوا روی شبکه وای‌فای:
+  /// ۱) ارسال UDP Broadcast هم به 255.255.255.255 و هم به Broadcast سابنت گوشی
+  /// ۲) اسکن موازی سریع (Fast Parallel HTTP Probe) سابنت /24 روی پورت 8000
+  Future<String?> _discoverLanGateway() async {
+    final phoneInfo = await _getPhoneWifiIpv4AndPrefix();
+
+    // الف) UDP Broadcast روی Global + Subnet Broadcast
+    final udpUrl = await _udpBroadcastDiscover(
+      subnetBroadcast: phoneInfo != null ? '${phoneInfo.$2}.255' : null,
+      timeout: const Duration(milliseconds: 900),
+    );
+    if (udpUrl != null) return udpUrl;
+
+    // ب) اسکن موازی سریع سابنت /24 گوشی روی پورت 8000 (مسیر /api/health)
+    if (phoneInfo != null) {
+      return _fastParallelSubnetProbe(phoneInfo.$2, selfIp: phoneInfo.$1);
+    }
+    return null;
+  }
+
+  Future<(String, String)?> _getPhoneWifiIpv4AndPrefix() async {
+    try {
+      final ifaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final iface in ifaces) {
+        final nameLower = iface.name.toLowerCase();
+        if (nameLower.contains('tun') || nameLower.contains('ppp') || nameLower.contains('rmnet')) {
+          continue;
+        }
+        for (final addr in iface.addresses) {
+          final ip = addr.address;
+          if (ip.startsWith('192.168.') || ip.startsWith('10.') || ip.startsWith('172.')) {
+            final parts = ip.split('.');
+            if (parts.length == 4) {
+              return (ip, '${parts[0]}.${parts[1]}.${parts[2]}');
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<String?> _udpBroadcastDiscover({
+    String? subnetBroadcast,
+    Duration timeout = const Duration(milliseconds: 900),
+  }) async {
     RawDatagramSocket? socket;
     try {
       socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
@@ -539,13 +612,55 @@ class ConnectionService {
         }
       });
 
-      socket.send(utf8.encode('AVA_DISCOVER'), InternetAddress('255.255.255.255'), 8001);
+      final msg = utf8.encode('AVA_DISCOVER');
+      socket.send(msg, InternetAddress('255.255.255.255'), 8001);
+      if (subnetBroadcast != null && subnetBroadcast.isNotEmpty) {
+        try {
+          socket.send(msg, InternetAddress(subnetBroadcast), 8001);
+        } catch (_) {}
+      }
       return await completer.future;
     } catch (_) {
       return null;
     } finally {
       socket?.close();
     }
+  }
+
+  Future<String?> _fastParallelSubnetProbe(String prefix, {required String selfIp}) async {
+    const int batchSize = 64;
+    final candidates = <String>[
+      for (int i = 1; i <= 254; i++) '$prefix.$i',
+    ]..remove(selfIp);
+
+    for (int start = 0; start < candidates.length; start += batchSize) {
+      final end = (start + batchSize < candidates.length) ? start + batchSize : candidates.length;
+      final batch = candidates.sublist(start, end);
+      String? found;
+      await Future.wait(
+        batch.map((ip) async {
+          if (found != null) return;
+          final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 600);
+          try {
+            final req = await client
+                .getUrl(Uri.parse('http://$ip:8000/api/health'))
+                .timeout(const Duration(milliseconds: 800));
+            final resp = await req.close().timeout(const Duration(milliseconds: 800));
+            if (resp.statusCode == 200) {
+              final body = await resp.transform(utf8.decoder).join().timeout(const Duration(milliseconds: 500));
+              if (body.contains('smart-building-voice-gateway')) {
+                found ??= 'http://$ip:8000';
+              }
+            }
+          } catch (_) {
+          } finally {
+            client.close(force: true);
+          }
+        }),
+      );
+      if (found != null) return found;
+    }
+    return null;
   }
 
   String _cleanUrl(String url) => sanitizeUrl(url);

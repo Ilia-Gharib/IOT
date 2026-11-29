@@ -82,11 +82,12 @@ try:
         HA_OFFLINE_PERSIAN_MESSAGE,
         HAServiceError,
         LLMCommandSchema,
+        check_ha_floor_health,
         execute_home_assistant_service,
         get_floor_entities_summary,
     )
     from app.monitor import collect_admin_system_stats
-    from app.services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config
+    from app.services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config, resolve_outbound_proxy
 except ImportError:
     try:
         from ai_provider import (
@@ -139,11 +140,12 @@ except ImportError:
             HA_OFFLINE_PERSIAN_MESSAGE,
             HAServiceError,
             LLMCommandSchema,
+            check_ha_floor_health,
             execute_home_assistant_service,
             get_floor_entities_summary,
         )
         from monitor import collect_admin_system_stats
-        from services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config
+        from services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config, resolve_outbound_proxy
     except ImportError:
         from .ai_provider import (
             COMMON_ERROR_TTS_PHRASES,
@@ -195,11 +197,12 @@ except ImportError:
             HA_OFFLINE_PERSIAN_MESSAGE,
             HAServiceError,
             LLMCommandSchema,
+            check_ha_floor_health,
             execute_home_assistant_service,
             get_floor_entities_summary,
         )
         from .monitor import collect_admin_system_stats
-        from .services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config
+        from .services.gemini_live import GeminiLiveWebSocketBridge, load_gemini_live_config, resolve_outbound_proxy
 
 # ---------------------------------------------------------------------------
 # Logging & Core Configuration
@@ -761,18 +764,40 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 # ---------------------------------------------------------------------------
 # Public & Auth Endpoints
 # ---------------------------------------------------------------------------
+def _detect_primary_lan_ip() -> str:
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.168.1.1", 80))
+            return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
 @app.get("/api/health")
 @app.get("/health")
 async def health_check():
     live_cfg = load_gemini_live_config()
+    f1_res, f2_res = await asyncio.gather(
+        asyncio.to_thread(check_ha_floor_health, 1, 0.5),
+        asyncio.to_thread(check_ha_floor_health, 2, 0.5),
+    )
+    proxy_url = resolve_outbound_proxy()
     return {
         "status": "healthy",
         "service": "smart-building-voice-gateway",
         "version": "2.0.0",
+        "app_version": "2.0.12",
         "ai_engine": "gemini-live",
+        "gemini_configured": bool(live_cfg.api_key),
+        "proxy_active": bool(proxy_url),
         "model": live_cfg.model,
         "voice": live_cfg.voice_name,
         "api_version": live_cfg.api_version,
+        "lan_ip": _detect_primary_lan_ip(),
+        "ha_floor1": {"online": bool(f1_res.get("online")), "auth_ok": bool(f1_res.get("auth_ok"))},
+        "ha_floor2": {"online": bool(f2_res.get("online")), "auth_ok": bool(f2_res.get("auth_ok"))},
         "timestamp": time.time(),
     }
 

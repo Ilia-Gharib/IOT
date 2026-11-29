@@ -65,10 +65,53 @@ def load_gemini_live_config() -> GeminiLiveConfig:
     )
 
 
+def resolve_outbound_proxy() -> Optional[str]:
+    """Resolves outbound HTTP/HTTPS proxy for Google/Gemini from env or Windows Registry."""
+    env_proxy = (os.getenv("HTTPS_PROXY") or os.getenv("HTTP_PROXY") or "").strip()
+    candidate = env_proxy
+    if not candidate and os.name == "nt":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            ) as key:
+                enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+                server, _ = winreg.QueryValueEx(key, "ProxyServer")
+                if int(enabled) == 1 and isinstance(server, str) and server.strip():
+                    candidate = server.strip()
+        except Exception:
+            pass
+
+    if not candidate:
+        return None
+    if "://" not in candidate:
+        candidate = f"http://{candidate}"
+
+    # Verify local loopback proxy port is actually listening before applying
+    try:
+        from urllib.parse import urlparse
+        import socket
+
+        parsed = urlparse(candidate)
+        if parsed.hostname in ("127.0.0.1", "localhost") and parsed.port:
+            with socket.create_connection((parsed.hostname, parsed.port), timeout=0.3):
+                pass
+    except OSError:
+        return None
+
+    return candidate
+
+
 def create_gemini_client(cfg: Optional[GeminiLiveConfig] = None) -> genai.Client:
     active_cfg = cfg or load_gemini_live_config()
     if not active_cfg.api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured.")
+    proxy_url = resolve_outbound_proxy()
+    if proxy_url:
+        os.environ.setdefault("HTTPS_PROXY", proxy_url)
+        os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8")
     return genai.Client(
         api_key=active_cfg.api_key,
         http_options={"api_version": active_cfg.api_version},

@@ -26,6 +26,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _isTestingRemote = false;
   RemoteTestResult? _remoteTestResult;
+  bool _isTestingOffline = false;
+  PingResult? _offlineTestResult;
 
   @override
   void initState() {
@@ -104,6 +106,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _isTesting = false;
       _testResult = resultMessage;
+    });
+  }
+
+  Future<void> _testOfflineLocal() async {
+    setState(() {
+      _isTestingOffline = true;
+      _offlineTestResult = null;
+    });
+
+    final manualLocal = ConnectionService.sanitizeUrl(_localUrlController.text);
+    if (manualLocal.isNotEmpty) {
+      await StorageService.setLocalUrl(manualLocal);
+    }
+
+    final res = await _conn.pingOffline();
+
+    if (!mounted) return;
+    if (res.success && res.testedUrl != null && res.testedUrl!.isNotEmpty) {
+      _localUrlController.text = res.testedUrl!;
+    }
+    setState(() {
+      _isTestingOffline = false;
+      _offlineTestResult = res;
     });
   }
 
@@ -366,7 +391,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: const Color(0xFF1E293B),
         elevation: 0,
         title: const Text(
-          'تنظیمات AVA 10',
+          'تنظیمات AVA 12',
           style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
         ),
         centerTitle: true,
@@ -500,11 +525,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: 10),
 
-                    // Dedicated Cloudflare Test & Discovery Buttons
+                    // Dedicated Offline (LAN Wi-Fi) & Online (Cloudflare) Test + Discovery Buttons
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
                       children: [
+                        OutlinedButton.icon(
+                          onPressed: _isTestingOffline ? null : _testOfflineLocal,
+                          icon: _isTestingOffline
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Color(0xFF10B981),
+                                  ),
+                                )
+                              : const Icon(Icons.wifi_find, size: 16, color: Color(0xFF10B981)),
+                          label: const Text(
+                            'تست آفلاین (وای‌فای محلی)',
+                            style: TextStyle(
+                              color: Color(0xFF10B981),
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: Color(0xFF10B981)),
+                            backgroundColor: const Color(0xFF10B981).withOpacity(0.12),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
                         OutlinedButton.icon(
                           onPressed: _isTestingRemote ? null : _testRemoteCloudflare,
                           icon: _isTestingRemote
@@ -518,7 +570,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 )
                               : const Icon(Icons.cloud_sync_outlined, size: 16, color: Color(0xFF38BDF8)),
                           label: const Text(
-                            'تست اتصال آنلاین',
+                            'تست آنلاین (کلادفلر)',
                             style: TextStyle(
                               color: Color(0xFF38BDF8),
                               fontSize: 12,
@@ -534,24 +586,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                         OutlinedButton.icon(
                           onPressed: _isTestingRemote ? null : _fetchFromDiscovery,
-                          icon: const Icon(Icons.travel_explore, size: 16, color: Color(0xFF10B981)),
+                          icon: const Icon(Icons.travel_explore, size: 16, color: Color(0xFFA78BFA)),
                           label: const Text(
                             'دریافت از دیسکاوری هاست',
                             style: TextStyle(
-                              color: Color(0xFF10B981),
+                              color: Color(0xFFA78BFA),
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
                           style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: Color(0xFF059669)),
-                            backgroundColor: const Color(0xFF059669).withOpacity(0.12),
+                            side: const BorderSide(color: Color(0xFF7C3AED)),
+                            backgroundColor: const Color(0xFF7C3AED).withOpacity(0.12),
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           ),
                         ),
                       ],
                     ),
+
+                    if (_offlineTestResult != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: _offlineTestResult!.success
+                              ? const Color(0xFF10B981).withOpacity(0.14)
+                              : const Color(0xFFEF4444).withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: _offlineTestResult!.success
+                                ? const Color(0xFF10B981).withOpacity(0.4)
+                                : const Color(0xFFEF4444).withOpacity(0.4),
+                          ),
+                        ),
+                        child: Text(
+                          '${_offlineTestResult!.success ? "✅" : "❌"} تست آفلاین\nآدرس: ${_offlineTestResult!.testedUrl ?? "پیدا نشد"}\nنتیجه: ${_offlineTestResult!.message}${_offlineTestResult!.details != null ? "\n${_offlineTestResult!.details}" : ""}',
+                          style: TextStyle(
+                            color: _offlineTestResult!.success
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFFEF4444),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            height: 1.4,
+                          ),
+                        ),
+                      ),
+                    ],
 
                     if (_remoteTestResult != null) ...[
                       const SizedBox(height: 10),
@@ -732,7 +813,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               // Version info footer
               const Center(
                 child: Text(
-                  'AVA 11 · نسخه 2.0.11+11',
+                  'AVA 12 · نسخه 2.0.12+12',
                   style: TextStyle(
                     color: Color(0xFF64748B),
                     fontSize: 12,

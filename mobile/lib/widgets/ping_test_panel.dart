@@ -86,8 +86,8 @@ class _PingTestPanelState extends State<PingTestPanel> {
               // 1. Offline Ping Button
               Expanded(
                 child: _buildPingButton(
-                  title: 'تست دسترسی آفلاین (هات‌اسپات)',
-                  subtext: '192.168.137.1',
+                  title: 'تست آفلاین (وای‌فای محلی)',
+                  subtext: _offlineResult?.testedUrl ?? 'LAN / Hotspot',
                   icon: Icons.wifi,
                   activeColor: const Color(0xFF10B981),
                   isLoading: _isTestingOffline,
@@ -99,8 +99,8 @@ class _PingTestPanelState extends State<PingTestPanel> {
               // 2. Online Ping Button
               Expanded(
                 child: _buildPingButton(
-                  title: 'تست دسترسی آنلاین (اینترنت)',
-                  subtext: 'Cloudflare Tunnel',
+                  title: 'تست آنلاین (کلادفلر)',
+                  subtext: _onlineResult?.testedUrl ?? 'Cloudflare Tunnel',
                   icon: Icons.public,
                   activeColor: const Color(0xFF3B82F6),
                   isLoading: _isTestingOnline,
@@ -110,6 +110,25 @@ class _PingTestPanelState extends State<PingTestPanel> {
               ),
             ],
           ),
+          if (_offlineResult != null || _onlineResult != null) ...[
+            const SizedBox(height: 8),
+            if (_offlineResult != null)
+              Text(
+                'آفلاین (${_offlineResult!.testedUrl ?? "LAN"}): ${_offlineResult!.message}',
+                style: TextStyle(
+                  color: _offlineResult!.success ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+                  fontSize: 10,
+                ),
+              ),
+            if (_onlineResult != null)
+              Text(
+                'آنلاین (${_onlineResult!.testedUrl ?? "Cloud"}): ${_onlineResult!.message}${_onlineResult!.details != null ? " | ${_onlineResult!.details}" : ""}',
+                style: TextStyle(
+                  color: _onlineResult!.success ? const Color(0xFF38BDF8) : const Color(0xFFEF4444),
+                  fontSize: 10,
+                ),
+              ),
+          ],
         ],
       ),
     );

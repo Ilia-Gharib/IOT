@@ -1,0 +1,71 @@
+homeassistant:
+  name: AVA Floor 1
+  unit_system: metric
+  time_zone: Asia/Tehran
+
+default_config:
+
+http:
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - 127.0.0.1
+    - ::1
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+
+demo:
+
+input_boolean:
+  living_room_light:
+    name: چراغ پذیرایی طبقه ۱
+    icon: mdi:ceiling-light
+  kitchen_light:
+    name: چراغ آشپزخانه طبقه ۱
+    icon: mdi:lightbulb
+  bedroom_light:
+    name: چراغ اتاق خواب طبقه ۱
+    icon: mdi:lamp
+  ac_power:
+    name: کولر گازی طبقه ۱
+    icon: mdi:air-conditioner
+
+input_number:
+  thermostat_target:
+    name: دمای ترموستات طبقه ۱
+    min: 16
+    max: 30
+    step: 1
+    initial: 24
+    unit_of_measurement: "°C"
+
+light:
+  - platform: template
+    lights:
+      living_room:
+        friendly_name: "چراغ پذیرایی"
+        value_template: "{{ is_state('input_boolean.living_room_light', 'on') }}"
+        turn_on:
+          service: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.living_room_light
+        turn_off:
+          service: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.living_room_light
+      kitchen:
+        friendly_name: "چراغ آشپزخانه"
+        value_template: "{{ is_state('input_boolean.kitchen_light', 'on') }}"
+        turn_on:
+          service: input_boolean.turn_on
+          target:
+            entity_id: input_boolean.kitchen_light
+        turn_off:
+          service: input_boolean.turn_off
+          target:
+            entity_id: input_boolean.kitchen_light
+
+cover:
+  - platform: demo
+
+climate:
+  - platform: demo
