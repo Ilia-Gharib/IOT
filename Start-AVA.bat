@@ -1,0 +1,18 @@
+@echo off
+title AVA Smart Building Voice Gateway (Cloud + Local Wi-Fi)
+cd /d "%~dp0"
+
+echo ==========================================================
+echo   Starting AVA Smart Building Gateway (Port 8000)
+echo ==========================================================
+
+start "AVA FastAPI Server" cmd /k ".venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
+timeout /t 3 /nobreak >nul
+
+echo [+] Starting Cloudflare Tunnel...
+start "AVA Cloudflare Tunnel" powershell -ExecutionPolicy Bypass -File "%~dp0scripts\start_cloudflare_tunnel.ps1"
+
+timeout /t 3 /nobreak >nul
+echo [+] Checking /api/health...
+.venv\Scripts\python.exe -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5).read().decode())"
+pause

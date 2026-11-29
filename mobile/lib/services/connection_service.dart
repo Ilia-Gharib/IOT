@@ -131,7 +131,7 @@ class ConnectionService {
       final localUrl = await StorageService.getLocalUrl();
       final targetLocal = localUrl.isNotEmpty ? localUrl : defaultLocalUrl;
 
-      // تست سریع هات‌اسپات محلی با مهلت ۱.۲ ثانیه
+      // تست سریع هات‌اسپات/آدرس محلی با مهلت ۱.۲ ثانیه
       final localSuccess = await _pingHealth(targetLocal, const Duration(milliseconds: 1200));
       if (localSuccess) {
         _activeBaseUrl = _cleanUrl(targetLocal);
@@ -141,6 +141,22 @@ class ConnectionService {
         unawaited(syncGatewayInfo(targetLocal));
         debugPrint('[ConnectionService] قفل چسبنده روی حالت محلی (هات‌اسپات): $_activeBaseUrl');
         return;
+      }
+
+      // کشف خودکار لپ‌تاپ روی وای‌فای خانگی (حتی بدون اینترنت) از طریق UDP Broadcast
+      final discoveredLanUrl = await _discoverLanGateway(timeout: const Duration(milliseconds: 1200));
+      if (discoveredLanUrl != null) {
+        final lanOk = await _pingHealth(discoveredLanUrl, const Duration(milliseconds: 1200));
+        if (lanOk) {
+          _activeBaseUrl = discoveredLanUrl;
+          await StorageService.setLocalUrl(discoveredLanUrl);
+          modeNotifier.value = ConnectionMode.local;
+          _consecutiveFailures = 0;
+          _isChecking = false;
+          unawaited(syncGatewayInfo(discoveredLanUrl));
+          debugPrint('[ConnectionService] کشف خودکار وای‌فای لوکال: $_activeBaseUrl');
+          return;
+        }
       }
 
       // سرور محلی در دسترس نیست؛ قفل روی کلودفلر
@@ -493,6 +509,43 @@ class ConnectionService {
       s = 'https://$s';
     }
     return s;
+  }
+
+  /// کشف خودکار سرور آوا در شبکه وای‌فای محلی (حتی بدون اینترنت) از طریق UDP Broadcast روی پورت 8001
+  Future<String?> _discoverLanGateway({Duration timeout = const Duration(milliseconds: 1200)}) async {
+    RawDatagramSocket? socket;
+    try {
+      socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      socket.broadcastEnabled = true;
+      final completer = Completer<String?>();
+      final timer = Timer(timeout, () {
+        if (!completer.isCompleted) completer.complete(null);
+      });
+
+      socket.listen((RawSocketEvent event) {
+        if (event == RawSocketEvent.read) {
+          final dg = socket?.receive();
+          if (dg != null && !completer.isCompleted) {
+            try {
+              final text = utf8.decode(dg.data);
+              final decoded = jsonDecode(text);
+              if (decoded is Map && decoded['service'] == 'ava-gateway') {
+                final port = decoded['port'] ?? 8000;
+                timer.cancel();
+                completer.complete('http://${dg.address.address}:$port');
+              }
+            } catch (_) {}
+          }
+        }
+      });
+
+      socket.send(utf8.encode('AVA_DISCOVER'), InternetAddress('255.255.255.255'), 8001);
+      return await completer.future;
+    } catch (_) {
+      return null;
+    } finally {
+      socket?.close();
+    }
   }
 
   String _cleanUrl(String url) => sanitizeUrl(url);

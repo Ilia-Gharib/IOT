@@ -732,7 +732,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               // Version info footer
               const Center(
                 child: Text(
-                  'AVA 10 · نسخه 2.0.10+10',
+                  'AVA 11 · نسخه 2.0.11+11',
                   style: TextStyle(
                     color: Color(0xFF64748B),
                     fontSize: 12,

@@ -557,15 +557,50 @@ async def _prepare_user_audio_response(text: str, username: str) -> Tuple[Option
 
 
 # ---------------------------------------------------------------------------
-# FastAPI App & Lifespan
+# FastAPI App & Lifespan (with UDP LAN Discovery on Port 8001)
 # ---------------------------------------------------------------------------
+def _start_udp_discovery_responder(stop_event: threading.Event, port: int = 8001) -> None:
+    import socket
+
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.settimeout(0.5)
+        sock.bind(("0.0.0.0", port))
+    except OSError as exc:
+        logger.debug(f"UDP LAN discovery responder not bound on :{port}: {exc}")
+        return
+
+    logger.info(f"UDP LAN discovery responder listening on 0.0.0.0:{port}")
+    http_port = int(os.getenv("PORT", "8000"))
+    payload = json.dumps({"service": "ava-gateway", "port": http_port}).encode("utf-8")
+    try:
+        while not stop_event.is_set():
+            try:
+                data, addr = sock.recvfrom(256)
+                if data.strip() == b"AVA_DISCOVER":
+                    sock.sendto(payload, addr)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+    finally:
+        sock.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ensure_users_file()
     validate_startup_auth_config()
+    udp_stop = threading.Event()
+    udp_thread = threading.Thread(
+        target=_start_udp_discovery_responder, args=(udp_stop,), daemon=True
+    )
+    udp_thread.start()
 
     yield
 
+    udp_stop.set()
     shutil.rmtree(TEMP_AUDIO_DIR, ignore_errors=True)
     logger.info("Cleaned up temporary audio directory.")
 
