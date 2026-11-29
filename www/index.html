@@ -610,6 +610,67 @@
       text-align: center;
     }
 
+    .live-text-form {
+      margin-top: 0.85rem;
+      width: 100%;
+      max-width: 520px;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .live-text-input {
+      flex: 1;
+      min-height: 44px;
+      padding: 0.55rem 0.9rem;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border-control);
+      background: var(--bg-input);
+      color: var(--text-main);
+      font-family: inherit;
+      font-size: 0.9rem;
+      transition: border-color var(--motion-fast), box-shadow var(--motion-fast);
+    }
+
+    .live-text-input::placeholder {
+      color: var(--text-muted);
+      opacity: 0.85;
+    }
+
+    .live-text-input:focus {
+      outline: none;
+      border-color: var(--accent-blue);
+      box-shadow: 0 0 0 3px var(--halo-blue);
+    }
+
+    .live-text-send-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0.5rem 0.95rem;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--border-cta-subtle);
+      background: var(--cta-gradient);
+      color: var(--text-on-accent);
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.35rem;
+      transition: background var(--motion-fast), opacity var(--motion-fast), transform var(--motion-fast);
+    }
+
+    .live-text-send-btn:hover:not(:disabled) {
+      background: var(--cta-gradient-hover);
+    }
+
+    .live-text-send-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
     @keyframes ripple {
       0% { transform: scale(0.85); opacity: 0.85; }
       100% { transform: scale(1.65); opacity: 0; }
@@ -1464,6 +1525,17 @@
         </button>
       </div>
       <p class="mic-hint" id="micHint">نگه دارید، صحبت کنید و سپس رها کنید</p>
+      <form id="textCommandForm" class="live-text-form" autocomplete="off">
+        <input
+          type="text"
+          id="textCommandInput"
+          class="live-text-input"
+          placeholder="یا پیام متنی خود را بنویسید..."
+          aria-label="ارسال پیام متنی به دستیار آوا"
+          disabled
+        />
+        <button type="submit" id="textCommandSendBtn" class="live-text-send-btn" disabled>ارسال</button>
+      </form>
       <audio id="audioPlayer" hidden></audio>
     </footer>
 
@@ -1723,10 +1795,13 @@
     const responseMeta = document.getElementById('responseMeta');
     const replayBtn = document.getElementById('replayBtn');
     const micHint = document.getElementById('micHint');
-    const audioPlayer = document.getElementById('audioPlayer');
+    const textCommandForm = document.getElementById('textCommandForm');
+    const textCommandInput = document.getElementById('textCommandInput');
+    const textCommandSendBtn = document.getElementById('textCommandSendBtn');
 
     const AUTH_STORAGE_KEY = 'sb_voice_auth_v1';
-    const SAFE_AUDIO_URL_REGEX = /^\/play-response(?:\?id=[a-fA-F0-9]{1,32})?$/;
+    const LIVE_INPUT_SAMPLE_RATE = 16000;
+    const LIVE_OUTPUT_SAMPLE_RATE = 24000;
 
     let authState = {
       token: null,
@@ -1739,63 +1814,473 @@
     let isAuthenticating = false;
     let isLoggingOut = false;
 
-    let mediaRecorder = null;
-    let audioChunks = [];
     let isPressActive = false;
     let isStartingRecording = false;
     let isRecording = false;
-    let isRecordingCancelled = false;
     let isProcessing = false;
     let stageTimers = [];
-    let lastAudioUrl = '';
-    let activeProcessAbortController = null;
-    let activeAudioAbortController = null;
-    let activeAudioObjectUrl = null;
-    let audioFetchSeq = 0;
 
-    // Audio Playback Queue (Two-Phase Sequential Execution)
-    const audioQueue = [];
-    let isPlayingQueue = false;
-    let pendingEventPollingInterval = null;
-    let isPollingPendingEvent = false;
+    // Gemini 3.8 Live WebSocket & Web Audio API Streaming State
+    let liveWs = null;
+    let liveWsConnectingPromise = null;
+    let liveWsConnected = false;
+    let livePingTimer = null;
+    let liveIdleCloseTimer = null;
+    const pendingAudioSendQueue = [];
 
-    function enqueueAudio(rawAudioUrl, displayMessage, options = {}) {
-      const safeAudioUrl = validateAudioUrl(rawAudioUrl);
-      if (!safeAudioUrl) return;
-      audioQueue.push({
-        url: safeAudioUrl,
-        message: displayMessage || '',
-        options: options || {}
-      });
-      void processAudioQueue();
+    let captureAudioCtx = null;
+    let captureMediaStream = null;
+    let captureSourceNode = null;
+    let captureProcessorNode = null;
+    let captureSilentGain = null;
+
+    let playbackAudioCtx = null;
+    let nextPlaybackTime = 0;
+    const activePlaybackSources = new Set();
+    let lastAssistantPcmChunks = [];
+    let currentTurnInputParts = [];
+    let currentTurnOutputParts = [];
+    let liveTurnComplete = true;
+
+    function buildLiveWsUrl() {
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${window.location.host}/ws/live?token=${encodeURIComponent(authState.token || '')}`;
+    }
+
+    function mergeTranscriptChunks(chunks) {
+      let out = '';
+      for (const raw of chunks) {
+        if (!raw) continue;
+        const part = String(raw);
+        if (!out) {
+          out = part.trimStart();
+        } else if (/\s$/.test(out) || /^\s/.test(part) || /^[،.!?؟:;,\n)]/.test(part)) {
+          out += part;
+        } else {
+          out += ` ${part}`;
+        }
+      }
+      return out.trim();
+    }
+
+    function clearLiveIdleCloseTimer() {
+      if (liveIdleCloseTimer) {
+        clearTimeout(liveIdleCloseTimer);
+        liveIdleCloseTimer = null;
+      }
+    }
+
+    function scheduleLiveIdleClose() {
+      clearLiveIdleCloseTimer();
+      liveIdleCloseTimer = setTimeout(() => {
+        if (!isRecording && !isPressActive && activePlaybackSources.size === 0 && liveTurnComplete) {
+          closeLiveWebSocket();
+        }
+      }, 45000);
+    }
+
+    function ensurePlaybackAudioContext() {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!playbackAudioCtx || playbackAudioCtx.state === 'closed') {
+        try {
+          playbackAudioCtx = new AudioCtx({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
+        } catch (_) {
+          playbackAudioCtx = new AudioCtx();
+        }
+      }
+      if (playbackAudioCtx.state === 'suspended') {
+        playbackAudioCtx.resume().catch(() => {});
+      }
+      return playbackAudioCtx;
+    }
+
+    function stopAndFlushLivePlayback({ resetReplayBuffer = false } = {}) {
+      for (const src of activePlaybackSources) {
+        try {
+          src.onended = null;
+          src.stop();
+        } catch (_) {}
+        try {
+          src.disconnect();
+        } catch (_) {}
+      }
+      activePlaybackSources.clear();
+      nextPlaybackTime = 0;
+      if (resetReplayBuffer) {
+        lastAssistantPcmChunks = [];
+        hideReplayButton();
+      }
+      if (canUseVoiceController() && document.body.getAttribute('data-state') === 'playing' && !isRecording) {
+        setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
+      }
+    }
+
+    function playPcm24kChunk(arrayBuffer, { saveForReplay = true } = {}) {
+      if (!arrayBuffer || arrayBuffer.byteLength < 2) return;
+      const ctx = ensurePlaybackAudioContext();
+      if (!ctx) return;
+
+      const pcmView = new Int16Array(arrayBuffer);
+      if (pcmView.length === 0) return;
+
+      if (saveForReplay) {
+        lastAssistantPcmChunks.push(new Int16Array(pcmView));
+      }
+
+      const float32 = new Float32Array(pcmView.length);
+      for (let i = 0; i < pcmView.length; i++) {
+        float32[i] = pcmView[i] / 32768.0;
+      }
+
+      const buffer = ctx.createBuffer(1, float32.length, LIVE_OUTPUT_SAMPLE_RATE);
+      buffer.copyToChannel(float32, 0);
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+
+      const now = ctx.currentTime;
+      const startAt = Math.max(now + 0.015, nextPlaybackTime);
+      nextPlaybackTime = startAt + buffer.duration;
+
+      activePlaybackSources.add(source);
+      if (!isRecording && canUseVoiceController()) {
+        setUIState('playing', 'در حال پخش صدای آوا (Zephyr)...', 'STREAMING AUDIO');
+      }
+
+      source.onended = () => {
+        activePlaybackSources.delete(source);
+        if (activePlaybackSources.size === 0) {
+          nextPlaybackTime = 0;
+          if (liveTurnComplete && !isRecording && canUseVoiceController()) {
+            setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
+            if (lastAssistantPcmChunks.length > 0) {
+              showReplayButton('local-pcm');
+            }
+            scheduleLiveIdleClose();
+          }
+        }
+      };
+
+      source.start(startAt);
+    }
+
+    function replayLastAssistantPcm() {
+      if (!lastAssistantPcmChunks.length || !canUseVoiceController()) return;
+      stopAndFlushLivePlayback({ resetReplayBuffer: false });
+      const ctx = ensurePlaybackAudioContext();
+      if (!ctx) return;
+      liveTurnComplete = true;
+      for (const chunk of lastAssistantPcmChunks) {
+        playPcm24kChunk(chunk.buffer, { saveForReplay: false });
+      }
+    }
+
+    function downsampleFloat32ToInt16Pcm(inputFloat32, inputRate, targetRate = LIVE_INPUT_SAMPLE_RATE) {
+      if (!inputFloat32 || inputFloat32.length === 0) return new Int16Array(0);
+      if (inputRate === targetRate) {
+        const out = new Int16Array(inputFloat32.length);
+        for (let i = 0; i < inputFloat32.length; i++) {
+          const s = Math.max(-1, Math.min(1, inputFloat32[i]));
+          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        return out;
+      }
+      const ratio = inputRate / targetRate;
+      const outLen = Math.max(1, Math.floor(inputFloat32.length / ratio));
+      const out = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const pos = i * ratio;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const s0 = inputFloat32[idx] || 0;
+        const s1 = inputFloat32[Math.min(idx + 1, inputFloat32.length - 1)] || s0;
+        const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+        out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+      }
+      return out;
     }
 
     function clearAudioQueue() {
-      audioQueue.length = 0;
-      stopActiveAudio(true);
-      isPlayingQueue = false;
-      if (canUseVoiceController() && document.body.getAttribute('data-state') === 'playing') {
-        setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
+      stopAndFlushLivePlayback({ resetReplayBuffer: false });
+    }
+
+    function stopActiveAudio() {
+      stopAndFlushLivePlayback({ resetReplayBuffer: false });
+    }
+
+    function closeLiveWebSocket() {
+      clearLiveIdleCloseTimer();
+      if (livePingTimer) {
+        clearInterval(livePingTimer);
+        livePingTimer = null;
+      }
+      pendingAudioSendQueue.length = 0;
+      liveWsConnected = false;
+      liveWsConnectingPromise = null;
+      if (liveWs) {
+        const wsToClose = liveWs;
+        liveWs = null;
+        wsToClose.onopen = null;
+        wsToClose.onmessage = null;
+        wsToClose.onerror = null;
+        wsToClose.onclose = null;
+        try {
+          if (wsToClose.readyState === WebSocket.OPEN || wsToClose.readyState === WebSocket.CONNECTING) {
+            wsToClose.close(1000, 'client_closed');
+          }
+        } catch (_) {}
       }
     }
 
-    async function processAudioQueue() {
-      if (isPlayingQueue || audioQueue.length === 0) return;
-      isPlayingQueue = true;
+    function sendLiveJson(payload) {
+      if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+        liveWs.send(JSON.stringify(payload));
+        return true;
+      }
+      return false;
+    }
 
-      while (audioQueue.length > 0) {
-        const item = audioQueue.shift();
-        try {
-          await playAudioSource(item.url, item.message, item.options);
-        } catch (err) {
-          console.warn('Audio queue playback error:', err);
+    function sendLivePcmChunk(pcmArrayBuffer) {
+      if (!pcmArrayBuffer || pcmArrayBuffer.byteLength === 0) return;
+      if (liveWs && liveWs.readyState === WebSocket.OPEN && liveWsConnected) {
+        liveWs.send(pcmArrayBuffer);
+      } else if (liveWs && (liveWs.readyState === WebSocket.CONNECTING || !liveWsConnected)) {
+        if (pendingAudioSendQueue.length < 60) {
+          pendingAudioSendQueue.push(pcmArrayBuffer);
         }
       }
+    }
 
-      isPlayingQueue = false;
-      if (canUseVoiceController() && document.body.getAttribute('data-state') === 'playing') {
-        setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
+    function handleLiveServerEvent(ev) {
+      if (!ev || typeof ev !== 'object') return;
+      const type = String(ev.type || '').toLowerCase();
+
+      if (type === 'pong') return;
+
+      if (type === 'status') {
+        if (ev.status === 'connected') {
+          setConnectionOnline(true);
+          setResponseMeta(`Gemini 3.8 Live · ${ev.voice || 'Zephyr'} · ${ev.output_sample_rate || 24000}Hz`);
+        } else if (ev.status === 'reconnecting') {
+          setUIState('reasoning', 'در حال اتصال مجدد به Gemini Live...', 'RECONNECTING');
+        }
+        return;
       }
+
+      if (type === 'interrupt') {
+        stopAndFlushLivePlayback({ resetReplayBuffer: false });
+        liveTurnComplete = true;
+        if (!isRecording && canUseVoiceController()) {
+          setUIState('listening', 'توقف پاسخ (Barge-in)... در حال شنیدن', 'INTERRUPTED');
+        }
+        return;
+      }
+
+      if (type === 'input_transcription') {
+        if (ev.text) {
+          currentTurnInputParts.push(ev.text);
+          transcriptText.textContent = mergeTranscriptChunks(currentTurnInputParts);
+        }
+        if (ev.finished) {
+          currentTurnInputParts = [];
+        }
+        return;
+      }
+
+      if (type === 'output_transcription') {
+        if (liveTurnComplete) {
+          liveTurnComplete = false;
+          currentTurnOutputParts = [];
+          lastAssistantPcmChunks = [];
+          hideReplayButton();
+        }
+        if (ev.text) {
+          currentTurnOutputParts.push(ev.text);
+          setResponseMessage(mergeTranscriptChunks(currentTurnOutputParts), 'is-success');
+        }
+        return;
+      }
+
+      if (type === 'model_text') {
+        if (ev.text && currentTurnOutputParts.length === 0) {
+          setResponseMessage(ev.text, 'is-success');
+        }
+        return;
+      }
+
+      if (type === 'tool_call') {
+        const args = ev.args || {};
+        const floorNum = normalizeFloorValue(args.floor);
+        if (floorValue && floorNum) {
+          floorValue.textContent = `طبقه ${toPersianDigits(floorNum)}`;
+          floorValue.className = 'metric-value';
+        }
+        if (serviceValue) serviceValue.textContent = ev.name || '—';
+        if (entityValue && args.entity_id) entityValue.textContent = args.entity_id;
+        if (actionValue) {
+          actionValue.textContent = 'در حال اجرا...';
+          actionValue.className = 'metric-value is-warning';
+        }
+        setUIState('executing', 'در حال اجرای فرمان در Home Assistant...', 'EXECUTING');
+        return;
+      }
+
+      if (type === 'tool_result') {
+        const res = ev.result || {};
+        const floorNum = normalizeFloorValue(res.floor);
+        if (floorValue && floorNum) {
+          floorValue.textContent = `طبقه ${toPersianDigits(floorNum)}`;
+          floorValue.className = 'metric-value';
+        }
+        if (serviceValue && res.domain && res.service) {
+          serviceValue.textContent = `${res.domain}.${res.service}`;
+        }
+        if (entityValue && res.entity_id) {
+          entityValue.textContent = res.entity_id;
+        }
+        if (actionValue) {
+          if (res.ok) {
+            actionValue.textContent = 'اجرا شد';
+            actionValue.className = 'metric-value is-success';
+          } else if (res.error_code === 'FLOOR_FORBIDDEN') {
+            actionValue.textContent = 'مجوز رد شد (۴۰۳)';
+            actionValue.className = 'metric-value is-warning';
+          } else {
+            actionValue.textContent = res.error_code || 'خطا در اجرا';
+            actionValue.className = 'metric-value is-error';
+          }
+        }
+        return;
+      }
+
+      if (type === 'turn_complete') {
+        liveTurnComplete = true;
+        currentTurnInputParts = [];
+        if (activePlaybackSources.size === 0 && !isRecording && canUseVoiceController()) {
+          setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
+          if (lastAssistantPcmChunks.length > 0) {
+            showReplayButton('local-pcm');
+          }
+          scheduleLiveIdleClose();
+        }
+        return;
+      }
+
+      if (type === 'error') {
+        const detail = ev.detail || 'خطا در ارتباط با نشست صوتی Gemini Live.';
+        const code = ev.error_code || 'LIVE_ERROR';
+        setUIState('error', 'خطا در نشست صوتی', code);
+        setResponseMessage(detail, 'is-error', { assertive: true });
+        setResponseMeta(code, 'is-error');
+      }
+    }
+
+    function ensureLiveWebSocket() {
+      if (!canUseVoiceController() || !authState.token) {
+        return Promise.reject(new Error('UNAUTHENTICATED'));
+      }
+      clearLiveIdleCloseTimer();
+
+      if (liveWs && liveWs.readyState === WebSocket.OPEN && liveWsConnected) {
+        return Promise.resolve(liveWs);
+      }
+      if (liveWsConnectingPromise) {
+        return liveWsConnectingPromise;
+      }
+
+      liveWsConnectingPromise = new Promise((resolve, reject) => {
+        let settled = false;
+        const finishResolve = (ws) => {
+          if (!settled) {
+            settled = true;
+            liveWsConnectingPromise = null;
+            resolve(ws);
+          }
+        };
+        const finishReject = (err) => {
+          if (!settled) {
+            settled = true;
+            liveWsConnectingPromise = null;
+            reject(err);
+          }
+        };
+
+        const ws = new WebSocket(buildLiveWsUrl());
+        ws.binaryType = 'arraybuffer';
+        liveWs = ws;
+        liveWsConnected = false;
+
+        const connectTimeout = setTimeout(() => {
+          if (!settled) {
+            closeLiveWebSocket();
+            finishReject(new Error('WS_CONNECT_TIMEOUT'));
+          }
+        }, 12000);
+
+        ws.onopen = () => {
+          setConnectionOnline(true);
+          if (livePingTimer) clearInterval(livePingTimer);
+          livePingTimer = setInterval(() => {
+            sendLiveJson({ type: 'ping' });
+          }, 20000);
+        };
+
+        ws.onmessage = async (event) => {
+          if (typeof event.data === 'string') {
+            try {
+              const payload = JSON.parse(event.data);
+              if (payload && payload.type === 'status' && payload.status === 'connected' && !liveWsConnected) {
+                clearTimeout(connectTimeout);
+                liveWsConnected = true;
+                while (pendingAudioSendQueue.length > 0 && ws.readyState === WebSocket.OPEN) {
+                  ws.send(pendingAudioSendQueue.shift());
+                }
+                finishResolve(ws);
+              }
+              handleLiveServerEvent(payload);
+            } catch (_) {}
+            return;
+          }
+
+          if (event.data instanceof ArrayBuffer) {
+            playPcm24kChunk(event.data, { saveForReplay: true });
+          } else if (event.data instanceof Blob) {
+            const buf = await event.data.arrayBuffer();
+            playPcm24kChunk(buf, { saveForReplay: true });
+          }
+        };
+
+        ws.onerror = () => {
+          clearTimeout(connectTimeout);
+          setConnectionOnline(false);
+          finishReject(new Error('WS_NETWORK_ERROR'));
+        };
+
+        ws.onclose = (ev) => {
+          clearTimeout(connectTimeout);
+          const wasConnected = liveWsConnected;
+          if (liveWs === ws) {
+            liveWs = null;
+            liveWsConnected = false;
+          }
+          if (livePingTimer) {
+            clearInterval(livePingTimer);
+            livePingTimer = null;
+          }
+          if (ev && ev.code === 1008 && isAuthenticated()) {
+            handleSessionExpired('TOKEN_EXPIRED');
+            finishReject(new Error('TOKEN_EXPIRED'));
+            return;
+          }
+          if (!wasConnected) {
+            finishReject(new Error(`WS_CLOSED_${ev ? ev.code : 0}`));
+          }
+        };
+      });
+
+      return liveWsConnectingPromise;
     }
 
     function toPersianDigits(value) {
@@ -1994,52 +2479,20 @@
       responseMeta.hidden = false;
     }
 
-    function showReplayButton(audioUrl) {
-      lastAudioUrl = audioUrl || '';
+    function showReplayButton(audioTag) {
       if (replayBtn) {
-        replayBtn.hidden = !lastAudioUrl;
+        replayBtn.hidden = !audioTag;
       }
     }
 
     function hideReplayButton() {
-      lastAudioUrl = '';
       if (replayBtn) {
         replayBtn.hidden = true;
       }
     }
 
     function revokeCurrentAudioObjectUrl() {
-      if (activeAudioObjectUrl) {
-        URL.revokeObjectURL(activeAudioObjectUrl);
-        activeAudioObjectUrl = null;
-      }
-    }
-
-    function stopActiveAudio(shouldRevoke = true) {
-      if (activeAudioAbortController) {
-        activeAudioAbortController.abort();
-        activeAudioAbortController = null;
-      }
-      if (!audioPlayer) {
-        if (shouldRevoke) revokeCurrentAudioObjectUrl();
-        return;
-      }
-      audioPlayer.onended = null;
-      audioPlayer.onerror = null;
-      if (typeof audioPlayer.pause === 'function') {
-        audioPlayer.pause();
-      }
-      if (shouldRevoke) {
-        if (typeof audioPlayer.removeAttribute === 'function') {
-          audioPlayer.removeAttribute('src');
-        } else {
-          audioPlayer.src = '';
-        }
-        if (typeof audioPlayer.load === 'function') {
-          audioPlayer.load();
-        }
-        revokeCurrentAudioObjectUrl();
-      }
+      // Kept as no-op for pagehide listener safety
     }
 
     function resetTelemetryDisplay() {
@@ -2178,6 +2631,10 @@
       }
       if (userSessionBar) userSessionBar.hidden = true;
       if (micBtn) micBtn.disabled = true;
+      if (textCommandInput) textCommandInput.disabled = true;
+      if (textCommandSendBtn) textCommandSendBtn.disabled = true;
+      if (textCommandInput) textCommandInput.disabled = true;
+      if (textCommandSendBtn) textCommandSendBtn.disabled = true;
 
       if (clearUsername && loginUsername) loginUsername.value = '';
       if (loginPassword) loginPassword.value = '';
@@ -2194,60 +2651,6 @@
       requestAnimationFrame(() => {
         if (loginUsername) loginUsername.focus();
       });
-    }
-
-    function startPendingEventPolling() {
-      if (pendingEventPollingInterval) return;
-      pendingEventPollingInterval = setInterval(async () => {
-        if (!authState.token || isRecording || isProcessing || isStartingRecording || isPressActive) {
-          return;
-        }
-        if (isPollingPendingEvent) return;
-        isPollingPendingEvent = true;
-
-        try {
-          const resp = await fetch('/api/pending-event', {
-            method: 'GET',
-            headers: {
-              Authorization: `Bearer ${authState.token}`
-            },
-            cache: 'no-store'
-          });
-          if (resp.status === 401) {
-            handleSessionExpired('TOKEN_EXPIRED');
-            return;
-          }
-          if (!resp.ok) return;
-          const data = await resp.json();
-          if (data && data.has_event && data.audio_url) {
-            const msg = data.message || 'گزارش اجرای فرمان';
-            setResponseMessage(msg, data.status === 'error' ? 'is-warning' : 'is-success');
-            if (actionValue) {
-              if (data.status === 'success') {
-                actionValue.textContent = 'اجرا شد';
-                actionValue.className = 'metric-value is-success';
-              } else {
-                actionValue.textContent = 'خطا در اجرا';
-                actionValue.className = 'metric-value is-error';
-              }
-            }
-            setUIState(data.status === 'error' ? 'warning' : 'idle', msg, 'HA EVENT');
-            enqueueAudio(data.audio_url, msg, { preserveErrorState: data.status === 'error' });
-          }
-        } catch (_) {
-          // Silent catch for background idle polling
-        } finally {
-          isPollingPendingEvent = false;
-        }
-      }, 2000);
-    }
-
-    function stopPendingEventPolling() {
-      if (pendingEventPollingInterval) {
-        clearInterval(pendingEventPollingInterval);
-        pendingEventPollingInterval = null;
-      }
-      isPollingPendingEvent = false;
     }
 
     function applyAuthenticatedView(session, { focusMic = false } = {}) {
@@ -2272,15 +2675,44 @@
         appShell.inert = false;
         appShell.removeAttribute('aria-hidden');
       }
-      if (micBtn) micBtn.disabled = isProcessing;
+      if (micBtn) micBtn.disabled = false;
+      if (textCommandInput) textCommandInput.disabled = false;
+      if (textCommandSendBtn) textCommandSendBtn.disabled = false;
       if (session.role === 'admin') {
         startAdminDashboard();
       } else {
         stopAdminDashboard();
       }
-      startPendingEventPolling();
       if (focusMic && micBtn) {
         requestAnimationFrame(() => micBtn.focus());
+      }
+    }
+
+    function stopMicCaptureNodes() {
+      if (captureProcessorNode) {
+        try {
+          captureProcessorNode.onaudioprocess = null;
+          captureProcessorNode.disconnect();
+        } catch (_) {}
+        captureProcessorNode = null;
+      }
+      if (captureSourceNode) {
+        try {
+          captureSourceNode.disconnect();
+        } catch (_) {}
+        captureSourceNode = null;
+      }
+      if (captureSilentGain) {
+        try {
+          captureSilentGain.disconnect();
+        } catch (_) {}
+        captureSilentGain = null;
+      }
+      if (captureMediaStream) {
+        try {
+          captureMediaStream.getTracks().forEach(track => track.stop());
+        } catch (_) {}
+        captureMediaStream = null;
       }
     }
 
@@ -2289,33 +2721,16 @@
       isStartingRecording = false;
       setMicPressed(false);
       if (micHint) micHint.textContent = 'نگه دارید، صحبت کنید و سپس رها کنید';
-      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-        isRecordingCancelled = true;
-        mediaRecorder.ondataavailable = null;
-        mediaRecorder.onstop = null;
-        try {
-          if (mediaRecorder.stream && typeof mediaRecorder.stream.getTracks === 'function') {
-            mediaRecorder.stream.getTracks().forEach(track => track.stop());
-          }
-        } catch (_) {}
-        try {
-          mediaRecorder.stop();
-        } catch (_) {}
-      }
+      stopMicCaptureNodes();
       isRecording = false;
     }
 
     function handleSessionExpired(errorCode = 'TOKEN_EXPIRED') {
-      audioFetchSeq += 1;
-      if (activeProcessAbortController) {
-        activeProcessAbortController.abort();
-        activeProcessAbortController = null;
-      }
       clearStageTimers();
       isProcessing = false;
       cancelActiveRecording();
-      clearAudioQueue();
-      stopPendingEventPolling();
+      stopAndFlushLivePlayback({ resetReplayBuffer: true });
+      closeLiveWebSocket();
       clearAuthSession();
       resetDashboardToInitialCopy();
 
@@ -2329,28 +2744,17 @@
       if (isLoggingOut) return;
       isLoggingOut = true;
       try {
-        audioFetchSeq += 1;
-        if (activeProcessAbortController) {
-          activeProcessAbortController.abort();
-          activeProcessAbortController = null;
-        }
         clearStageTimers();
         isProcessing = false;
         cancelActiveRecording();
-        clearAudioQueue();
-        stopPendingEventPolling();
+        stopAndFlushLivePlayback({ resetReplayBuffer: true });
+        closeLiveWebSocket();
         clearAuthSession();
         resetDashboardToInitialCopy();
         openLoginModal({ clearUsername: true });
       } finally {
         isLoggingOut = false;
       }
-    }
-
-    function validateAudioUrl(rawUrl) {
-      if (typeof rawUrl !== 'string') return null;
-      const trimmed = rawUrl.trim();
-      return SAFE_AUDIO_URL_REGEX.test(trimmed) ? trimmed : null;
     }
 
     function createFriendlyError(message, metaText = '', errorCode = '') {
@@ -2571,80 +2975,109 @@
 
       isPressActive = true;
       isStartingRecording = true;
-      isRecordingCancelled = false;
       setMicPressed(true);
-      let activeStream = null;
+      clearLiveIdleCloseTimer();
 
       try {
-        clearAudioQueue();
+        // Barge-in: immediately clear any active assistant playback when user activates mic
+        stopAndFlushLivePlayback({ resetReplayBuffer: false });
+        ensurePlaybackAudioContext();
+
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
           throw new Error('MediaDevices API unavailable');
         }
-        activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
 
-        if (!isPressActive || isProcessing || !canUseVoiceController()) {
-          activeStream.getTracks().forEach(track => track.stop());
-          activeStream = null;
+        // Start connecting /ws/live in parallel with microphone initialization
+        const wsPromise = ensureLiveWebSocket();
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        });
+
+        if (!isPressActive || !canUseVoiceController()) {
+          stream.getTracks().forEach(track => track.stop());
           isStartingRecording = false;
           setMicPressed(false);
           return;
         }
 
-        const mimeType = (
-          typeof MediaRecorder !== 'undefined' &&
-          typeof MediaRecorder.isTypeSupported === 'function' &&
-          MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        )
-          ? 'audio/webm;codecs=opus'
-          : 'audio/webm';
-
-        mediaRecorder = new MediaRecorder(activeStream, { mimeType });
-        audioChunks = [];
-
-        mediaRecorder.ondataavailable = (event) => {
-          if (event.data && event.data.size > 0) {
-            audioChunks.push(event.data);
-          }
-        };
-
-        const streamToCleanup = activeStream;
-        mediaRecorder.onstop = async () => {
-          streamToCleanup.getTracks().forEach(track => track.stop());
-          isRecording = false;
+        await wsPromise;
+        if (!isPressActive || !canUseVoiceController()) {
+          stream.getTracks().forEach(track => track.stop());
+          isStartingRecording = false;
           setMicPressed(false);
-          if (isRecordingCancelled || !canUseVoiceController()) {
-            return;
+          return;
+        }
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+          stream.getTracks().forEach(track => track.stop());
+          throw new Error('Web Audio API unavailable');
+        }
+        if (!captureAudioCtx || captureAudioCtx.state === 'closed') {
+          try {
+            captureAudioCtx = new AudioCtx({ sampleRate: LIVE_INPUT_SAMPLE_RATE });
+          } catch (_) {
+            captureAudioCtx = new AudioCtx();
           }
-          const blob = new Blob(audioChunks, { type: 'audio/webm' });
-          if (blob.size < 800) {
-            resetTelemetryDisplay();
-            setResponseMessage('مدت زمان ضبط بسیار کوتاه بود. لطفاً دکمه را کمی بیشتر نگه دارید.', 'is-warning');
-            setResponseMeta('AUDIO_TOO_SHORT', 'is-warning');
-            setUIState('warning', 'زمان ضبط بسیار کوتاه بود', 'TOO SHORT');
-            return;
+        }
+        if (captureAudioCtx.state === 'suspended') {
+          await captureAudioCtx.resume();
+        }
+
+        captureMediaStream = stream;
+        captureSourceNode = captureAudioCtx.createMediaStreamSource(stream);
+        captureProcessorNode = captureAudioCtx.createScriptProcessor(2048, 1, 1);
+        captureSilentGain = captureAudioCtx.createGain();
+        captureSilentGain.gain.value = 0;
+
+        currentTurnInputParts = [];
+        currentTurnOutputParts = [];
+        transcriptText.textContent = 'در حال گوش دادن...';
+
+        captureProcessorNode.onaudioprocess = (audioEvent) => {
+          if (!isRecording || !canUseVoiceController()) return;
+          const inputData = audioEvent.inputBuffer.getChannelData(0);
+          const pcm16 = downsampleFloat32ToInt16Pcm(
+            inputData,
+            captureAudioCtx.sampleRate,
+            LIVE_INPUT_SAMPLE_RATE
+          );
+          if (pcm16.length > 0) {
+            sendLivePcmChunk(pcm16.buffer);
           }
-          await sendAudioToBackend(blob);
         };
 
-        mediaRecorder.start();
+        captureSourceNode.connect(captureProcessorNode);
+        captureProcessorNode.connect(captureSilentGain);
+        captureSilentGain.connect(captureAudioCtx.destination);
+
         isRecording = true;
         isStartingRecording = false;
-        setUIState('listening', 'در حال شنیدن صدای شما...', 'LISTENING');
-        if (micHint) micHint.textContent = 'در حال ضبط... پس از اتمام صحبت دکمه را رها کنید';
+        setUIState('listening', 'در حال شنیدن صدای شما (Gemini Live)...', 'LIVE STREAMING');
+        if (micHint) micHint.textContent = 'در حال استریم زنده... پس از اتمام صحبت دکمه را رها کنید';
       } catch (err) {
-        if (activeStream && typeof activeStream.getTracks === 'function') {
-          activeStream.getTracks().forEach(track => track.stop());
-        }
+        stopMicCaptureNodes();
         isPressActive = false;
         isStartingRecording = false;
         isRecording = false;
         setMicPressed(false);
         if (!canUseVoiceController()) return;
-        console.error('Microphone access error:', err);
-        resetTelemetryDisplay();
-        setResponseMessage('دسترسی به میکروفون امکان‌پذیر نیست. لطفاً مجوز میکروفون و اتصال امن مرورگر را بررسی کنید.', 'is-error');
-        setResponseMeta('MIC_ACCESS_ERROR', 'is-error');
-        setUIState('error', 'خطا در دسترسی به میکروفون', 'MIC ERROR');
+        console.error('Live voice streaming error:', err);
+        const isNetwork = err && typeof err.message === 'string' && err.message.startsWith('WS_');
+        setResponseMessage(
+          isNetwork
+            ? 'اتصال WebSocket به /ws/live برقرار نشد. لطفاً وضعیت سرور را بررسی کنید.'
+            : 'دسترسی به میکروفون امکان‌پذیر نیست. لطفاً مجوز میکروفون و اتصال امن مرورگر را بررسی کنید.',
+          'is-error'
+        );
+        setResponseMeta(isNetwork ? err.message : 'MIC_ACCESS_ERROR', 'is-error');
+        setUIState('error', isNetwork ? 'خطا در اتصال WebSocket' : 'خطا در دسترسی به میکروفون', 'ERROR');
       }
     }
 
@@ -2653,396 +3086,44 @@
       if (e && !isEditableOrModalTarget(e.target)) e.preventDefault();
 
       isPressActive = false;
+      isStartingRecording = false;
       setMicPressed(false);
       if (micHint) micHint.textContent = 'نگه دارید، صحبت کنید و سپس رها کنید';
 
-      if (isRecording && mediaRecorder && mediaRecorder.state !== 'inactive') {
+      if (isRecording) {
         isRecording = false;
-        mediaRecorder.stop();
+        stopMicCaptureNodes();
+        sendLiveJson({ type: 'audio_stream_end' });
+        setUIState('reasoning', 'در حال دریافت پاسخ زنده از آوا...', 'GEMINI LIVE');
       }
     }
 
-    async function playAudioSource(rawAudioUrl, baseMessage, { preserveErrorState = false } = {}) {
-      const safeAudioUrl = validateAudioUrl(rawAudioUrl);
-      if (!safeAudioUrl || !canUseVoiceController() || !authState.token) return;
+    async function sendTextMessageToLive(text) {
+      const clean = (text || '').trim();
+      if (!clean || !canUseVoiceController() || !authState.token) return;
 
-      const seq = ++audioFetchSeq;
-      if (!preserveErrorState) {
-        setUIState('playing', 'در حال دریافت و پخش پاسخ صوتی...', 'PLAYING RESPONSE');
-      }
-      hideReplayButton();
-      stopActiveAudio(true);
+      clearLiveIdleCloseTimer();
+      stopAndFlushLivePlayback({ resetReplayBuffer: false });
+      ensurePlaybackAudioContext();
 
-      const currentController = new AbortController();
-      activeAudioAbortController = currentController;
-
-      try {
-        const response = await fetch(safeAudioUrl, {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${authState.token}` },
-          cache: 'no-store',
-          signal: currentController.signal
-        });
-
-        if (seq !== audioFetchSeq || currentController.signal.aborted || !canUseVoiceController()) return;
-
-        if (response.status === 401) {
-          const errObj = await parseErrorResponse(response);
-          if (seq !== audioFetchSeq || currentController.signal.aborted || !canUseVoiceController()) return;
-          handleSessionExpired(errObj.errorCode || 'TOKEN_EXPIRED');
-          return;
-        }
-        if (response.status === 403) {
-          const { parsed } = await readJsonPayloadSafely(response);
-          if (seq !== audioFetchSeq || currentController.signal.aborted || !canUseVoiceController()) return;
-          handleFloorForbiddenError(parsed || { error_code: 'AUDIO_FORBIDDEN', stage: 'auth' }, 403);
-          return;
-        }
-        if (!response.ok) {
-          const errObj = await parseErrorResponse(response);
-          if (seq !== audioFetchSeq || currentController.signal.aborted || !canUseVoiceController()) return;
-          throw errObj;
-        }
-
-        const contentType = (response.headers && typeof response.headers.get === 'function'
-          ? (response.headers.get('content-type') || '')
-          : '').toLowerCase().trim();
-        if (!contentType.startsWith('audio/')) {
-          throw createFriendlyError(
-            'فرمت فایل صوتی دریافت‌شده معتبر نیست.',
-            `HTTP ${response.status} · INVALID_AUDIO_CONTENT_TYPE`,
-            'INVALID_AUDIO_CONTENT_TYPE'
-          );
-        }
-
-        const audioBlob = await response.blob();
-        if (seq !== audioFetchSeq || currentController.signal.aborted || !canUseVoiceController()) return;
-        if (!audioBlob || audioBlob.size === 0) {
-          throw createFriendlyError(
-            'فایل صوتی پاسخ خالی بود.',
-            'EMPTY_AUDIO_BLOB',
-            'EMPTY_AUDIO_BLOB'
-          );
-        }
-
-        revokeCurrentAudioObjectUrl();
-        const objectUrl = URL.createObjectURL(audioBlob);
-        activeAudioObjectUrl = objectUrl;
-
-        await new Promise((resolve) => {
-          let isResolved = false;
-          const finish = () => {
-            if (isResolved) return;
-            isResolved = true;
-            resolve();
-          };
-
-          audioPlayer.onended = () => {
-            if (seq !== audioFetchSeq) {
-              finish();
-              return;
-            }
-            const wasAborted = currentController.signal.aborted;
-            if (activeAudioAbortController === currentController) {
-              activeAudioAbortController = null;
-            }
-            stopActiveAudio(true);
-            if (!wasAborted && canUseVoiceController()) {
-              if (!preserveErrorState) {
-                setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
-              }
-              showReplayButton(safeAudioUrl);
-            }
-            finish();
-          };
-
-          audioPlayer.onerror = () => {
-            if (seq !== audioFetchSeq) {
-              finish();
-              return;
-            }
-            stopActiveAudio(true);
-            if (currentController.signal.aborted || !canUseVoiceController()) {
-              finish();
-              return;
-            }
-            setResponseMessage(
-              `${baseMessage}\nفایل صوتی پاسخ بارگذاری نشد.`,
-              'is-warning'
-            );
-            setResponseMeta('AUDIO_LOAD_ERROR', 'is-warning');
-            setUIState('warning', 'فرمان اجرا شد (خطا در بارگذاری فایل صوتی)', 'AUDIO ERROR');
-            showReplayButton(safeAudioUrl);
-            finish();
-          };
-
-          audioPlayer.src = objectUrl;
-          const playPromise = audioPlayer.play();
-          if (playPromise !== undefined) {
-            playPromise.catch((playErr) => {
-              if (
-                (playErr && playErr.name === 'AbortError') ||
-                seq !== audioFetchSeq ||
-                currentController.signal.aborted ||
-                !canUseVoiceController()
-              ) {
-                finish();
-                return;
-              }
-              stopActiveAudio(true);
-              console.warn('Audio playback blocked or failed:', playErr);
-              if (playErr && playErr.name === 'NotAllowedError') {
-                setResponseMessage(
-                  `${baseMessage}\nپخش خودکار صدا توسط مرورگر مسدود شد. برای شنیدن پاسخ، دکمه پخش مجدد را بزنید.`,
-                  'is-warning'
-                );
-                setResponseMeta('AUTOPLAY BLOCKED', 'is-warning');
-                setUIState('warning', 'فرمان اجرا شد (نیاز به تایید پخش صدا)', 'AUTOPLAY BLOCKED');
-              } else {
-                setResponseMessage(
-                  `${baseMessage}\nفایل صوتی پاسخ قابل پخش نبود.`,
-                  'is-warning'
-                );
-                const errMeta = (playErr && playErr.errorCode) ? playErr.errorCode : 'AUDIO_PLAYBACK_ERROR';
-                setResponseMeta(errMeta, 'is-warning');
-                setUIState('warning', 'فرمان اجرا شد (خطا در پخش فایل صوتی)', 'AUDIO ERROR');
-              }
-              showReplayButton(safeAudioUrl);
-              finish();
-            });
-          }
-        });
-      } finally {
-        if (activeAudioAbortController === currentController) {
-          activeAudioAbortController = null;
-        }
-      }
-    }
-
-    async function sendAudioToBackend(audioBlob) {
-      if (isProcessing || !canUseVoiceController() || !authState.token) return;
-      isProcessing = true;
-      if (micBtn) micBtn.disabled = true;
-
-      clearStageTimers();
-      stopActiveAudio(true);
-      resetTelemetryDisplay();
-
-      // نمایش مراحل پردازش در رابط کاربری
-      setUIState('transcribing', 'در حال تبدیل گفتار به متن...', 'TRANSCRIBING');
-      setResponseMessage('در حال پردازش فرمان...');
-      setResponseMeta('');
-
-      stageTimers.push(setTimeout(() => {
-        if (canUseVoiceController() && isProcessing) {
-          setUIState('reasoning', 'در حال تحلیل فرمان صوتی...', 'REASONING');
-        }
-      }, 1100));
-
-      const formData = new FormData();
-      formData.append('audio', audioBlob, 'command.webm');
-
-      const currentController = new AbortController();
-      activeProcessAbortController = currentController;
+      currentTurnInputParts = [];
+      currentTurnOutputParts = [];
+      transcriptText.textContent = clean;
+      setUIState('reasoning', 'در حال ارسال پیام متنی به Gemini Live...', 'THINKING');
+      setResponseMessage('در حال دریافت پاسخ...', '');
 
       try {
-        const response = await fetch('/process-audio', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${authState.token}` },
-          body: formData,
-          signal: currentController.signal
+        await ensureLiveWebSocket();
+        sendLiveJson({
+          type: 'text',
+          text: clean,
+          end_of_turn: true
         });
-
-        if (currentController.signal.aborted || !canUseVoiceController()) return;
-        setConnectionOnline(true);
-        clearStageTimers();
-
-        if (response.status === 401) {
-          const errObj = await parseErrorResponse(response);
-          if (currentController.signal.aborted || !canUseVoiceController()) return;
-          handleSessionExpired(errObj.errorCode || 'UNAUTHORIZED');
-          return;
-        }
-
-        if (response.status === 403) {
-          const { parsed } = await readJsonPayloadSafely(response);
-          if (currentController.signal.aborted || !canUseVoiceController()) return;
-          handleFloorForbiddenError(parsed || { error_code: 'FLOOR_FORBIDDEN', stage: 'auth' }, 403);
-          return;
-        }
-
-        if (!response.ok) {
-          const { rawText, parsed, readFailed } = await readJsonPayloadSafely(response);
-          if (currentController.signal.aborted || !canUseVoiceController()) return;
-          const errObj = (!readFailed && parsed && typeof parsed === 'object' && !Array.isArray(parsed))
-            ? formatBackendJsonError(response.status, parsed)
-            : createFriendlyError(
-              'پاسخ معتبری از سرور دریافت نشد.',
-              `HTTP ${response.status} · ${sanitizeRawTextSnippet(rawText) || 'ERROR'}`,
-              'HTTP_ERROR'
-            );
-          if (parsed && typeof parsed.transcript === 'string' && parsed.transcript.trim()) {
-            transcriptText.textContent = parsed.transcript.trim();
-          }
-          if (parsed && parsed.error_code === 'HA_UNREACHABLE') {
-            actionValue.textContent = 'آفلاین / عدم دسترسی';
-            actionValue.className = 'metric-value is-error';
-          } else if (parsed && parsed.error_code === 'HA_UNAUTHORIZED') {
-            actionValue.textContent = 'خطای توکن Home Assistant';
-            actionValue.className = 'metric-value is-error';
-          } else if (parsed && parsed.error_code === 'HA_TIMEOUT') {
-            actionValue.textContent = 'پایان مهلت Home Assistant';
-            actionValue.className = 'metric-value is-error';
-          }
-          const errAudioUrl = parsed && typeof parsed.audio_url === 'string'
-            ? validateAudioUrl(parsed.audio_url)
-            : null;
-          if (errAudioUrl) {
-            setUIState('error', 'خطا در پردازش فرمان', parsed?.error_code || 'ERROR');
-            setResponseMessage(errObj.message, 'is-error', { assertive: true });
-            setResponseMeta(errObj.metaText || '', 'is-error');
-            await playAudioSource(errAudioUrl, errObj.message, { preserveErrorState: true });
-            return;
-          }
-          throw errObj;
-        }
-
-        let data;
-        try {
-          data = await response.json();
-        } catch (jsonErr) {
-          if (
-            (jsonErr && jsonErr.name === 'AbortError') ||
-            currentController.signal.aborted ||
-            !canUseVoiceController()
-          ) {
-            return;
-          }
-          throw createFriendlyError(
-            'پاسخ دریافتی از سرور قابل پردازش نبود. لطفاً دوباره تلاش کنید.',
-            `HTTP ${response.status} · INVALID_RESPONSE`,
-            'INVALID_RESPONSE'
-          );
-        }
-        if (currentController.signal.aborted || !canUseVoiceController()) return;
-
-        if (!data || typeof data !== 'object' || Array.isArray(data)) {
-          throw createFriendlyError(
-            'پاسخ دریافتی از سرور معتبر نیست. لطفاً دوباره تلاش کنید.',
-            `HTTP ${response.status} · INVALID_PAYLOAD`,
-            'INVALID_PAYLOAD'
-          );
-        }
-
-        if (data.status === 'error') {
-          if (data.error_code === 'FLOOR_FORBIDDEN') {
-            handleFloorForbiddenError(data, response.status);
-            return;
-          }
-          throw formatBackendJsonError(response.status, data);
-        }
-
-        if (!data.parsed_command || typeof data.parsed_command !== 'object') {
-          throw createFriendlyError(
-            'اطلاعات فرمان در پاسخ سرور ناقص است. لطفاً دوباره تلاش کنید.',
-            `HTTP ${response.status} · MISSING_COMMAND`,
-            'MISSING_COMMAND'
-          );
-        }
-
-        // بروزرسانی اطلاعات داشبورد
-        transcriptText.textContent = data.transcript || '—';
-        const cmd = data.parsed_command || {};
-        const isChat = data.intent === 'chat' || Boolean(cmd && (cmd.domain === 'conversation' || cmd._is_conversation));
-        const floorNum = normalizeFloorValue(cmd.floor) === 2 ? 2 : 1;
-        floorValue.textContent = isChat ? 'عمومی / گفت‌وگو' : `طبقه ${toPersianDigits(floorNum)}`;
-        floorValue.className = 'metric-value';
-        serviceValue.textContent = isChat ? 'گفت‌وگو (LLM)' : ((cmd.domain && cmd.service) ? `${cmd.domain}.${cmd.service}` : '—');
-        entityValue.textContent = isChat ? 'دستیار صوتی' : (cmd.entity_id || '—');
-
-        const haExec = data.ha_execution;
-        if (isChat) {
-          actionValue.textContent = 'پاسخ هوش مصنوعی';
-          actionValue.className = 'metric-value is-success';
-        } else if (haExec && (haExec.status === 'pending' || haExec.ok)) {
-          actionValue.textContent = haExec.status === 'pending' ? 'در حال اجرا (پس‌زمینه)' : 'اجرا شد';
-          actionValue.className = haExec.status === 'pending' ? 'metric-value is-warning' : 'metric-value is-success';
-          setUIState('executing', haExec.status === 'pending' ? 'در حال اجرای دستور در Home Assistant...' : 'ارسال دستور به Home Assistant...', 'EXECUTING');
-        } else {
-          const errSuffix = (haExec && haExec.status_code) ? ` (${haExec.status_code})` : '';
-          actionValue.textContent = `خطا در اجرای Home Assistant${errSuffix}`;
-          actionValue.className = 'metric-value is-error';
-          setUIState('error', `خطا در Home Assistant${errSuffix}`, 'HA ERROR');
-        }
-
-        const baseMessage = data.initial_reply || data.reply || cmd.ack_message || cmd.success_message || 'فرمان با موفقیت پردازش شد.';
-
-        // اعتبارسنجی آدرس صوت پاسخ
-        const ttsFailed = Boolean(data.tts_status && data.tts_status.ok === false);
-        const rawAudioUrl = typeof data.audio_url === 'string' ? data.audio_url.trim() : '';
-        const safeAudioUrl = validateAudioUrl(rawAudioUrl);
-        const invalidAudioUrl = Boolean(rawAudioUrl && !safeAudioUrl);
-
-        if (!safeAudioUrl || ttsFailed) {
-          const fallbackNotice =
-            (data.tts_status && typeof data.tts_status.fallback_message === 'string' && data.tts_status.fallback_message.trim())
-              ? data.tts_status.fallback_message.trim()
-              : 'پاسخ صوتی در دسترس نیست.';
-          setResponseMessage(`${baseMessage}\n${fallbackNotice}`, 'is-success');
-
-          let metaDetail = 'TTS FALLBACK';
-          if (invalidAudioUrl) {
-            metaDetail = 'TTS FALLBACK · INVALID_AUDIO_URL';
-          } else if (data.tts_status && typeof data.tts_status.error === 'string' && data.tts_status.error.trim()) {
-            metaDetail = `TTS FALLBACK · ${sanitizeRawTextSnippet(data.tts_status.error, 120)}`;
-          }
-          setResponseMeta(metaDetail, 'is-warning');
-          setUIState('warning', 'فرمان پردازش شد (پاسخ صوتی در دسترس نیست)', 'TTS FALLBACK');
-          return;
-        }
-
-        setResponseMessage(baseMessage, 'is-success');
-        setResponseMeta('');
-        enqueueAudio(safeAudioUrl, baseMessage);
-        if (currentController.signal.aborted || !canUseVoiceController()) return;
       } catch (err) {
-        if (
-          (err && err.name === 'AbortError') ||
-          currentController.signal.aborted ||
-          !canUseVoiceController()
-        ) {
-          return;
-        }
-        clearStageTimers();
-        console.error(err);
-        setUIState('error', 'خطا در پردازش فرمان', 'ERROR');
-
-        let friendlyMessage;
-        let metaText;
-        if (err && err.isFriendlyError) {
-          friendlyMessage = err.message;
-          metaText = err.metaText || '';
-        } else if (err && err.name === 'TypeError') {
-          setConnectionOnline(false);
-          friendlyMessage = 'ارتباط با سرور برقرار نشد. لطفاً اتصال شبکه و روشن بودن سرور را بررسی کنید.';
-          metaText = `NETWORK_ERROR · ${sanitizeRawTextSnippet(err.message || 'Fetch failed', 120)}`;
-        } else {
-          friendlyMessage = 'خطای غیرمنتظره در پردازش فرمان رخ داد. لطفاً دوباره تلاش کنید.';
-          metaText = `CLIENT_ERROR${err && err.message ? ` · ${sanitizeRawTextSnippet(err.message, 120)}` : ''}`;
-        }
-
-        setResponseMessage(friendlyMessage, 'is-error');
-        setResponseMeta(metaText, 'is-error');
-      } finally {
-        const isCurrentRequest = activeProcessAbortController === currentController;
-        if (isCurrentRequest) {
-          activeProcessAbortController = null;
-        }
-        if (isCurrentRequest || activeProcessAbortController === null) {
-          clearStageTimers();
-          isProcessing = false;
-          if (micBtn) micBtn.disabled = !canUseVoiceController();
-        }
+        setConnectionOnline(false);
+        setUIState('error', 'خطا در اتصال WebSocket', 'WS_ERROR');
+        setResponseMessage('اتصال زنده به /ws/live برقرار نشد.', 'is-error');
+        setResponseMeta(err?.message || 'WS_ERROR', 'is-error');
       }
     }
 
@@ -3593,13 +3674,19 @@
     }
 
     if (replayBtn) {
-      replayBtn.addEventListener('click', async () => {
-        if (!canUseVoiceController() || !lastAudioUrl || isProcessing) return;
-        clearAudioQueue();
-        const currentMessage = responseMessage ? responseMessage.textContent.split('\n')[0] : 'پاسخ صوتی';
-        setResponseMessage(currentMessage, 'is-success');
-        setResponseMeta('');
-        enqueueAudio(lastAudioUrl, currentMessage);
+      replayBtn.addEventListener('click', () => {
+        replayLastAssistantPcm();
+      });
+    }
+
+    if (textCommandForm) {
+      textCommandForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (!textCommandInput || !canUseVoiceController()) return;
+        const msg = textCommandInput.value.trim();
+        if (!msg) return;
+        textCommandInput.value = '';
+        void sendTextMessageToLive(msg);
       });
     }
 

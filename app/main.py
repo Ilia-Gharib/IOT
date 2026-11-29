@@ -343,7 +343,7 @@ def _apply_security_headers(response: Response) -> Response:
             "font-src 'self' data:; "
             "script-src 'self' 'unsafe-inline'; "
             "media-src 'self' blob:; "
-            "connect-src 'self'; "
+            "connect-src 'self' ws: wss:; "
             "frame-ancestors 'none'; "
             "base-uri 'self'; "
             "form-action 'self'; "

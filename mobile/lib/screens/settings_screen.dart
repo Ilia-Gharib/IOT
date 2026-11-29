@@ -18,6 +18,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _conn = ConnectionService();
 
   String _connectionMode = StorageService.modeAuto;
+  bool _wakeWordEnabled = true;
   AuthUser? _user;
   bool _isTesting = false;
   String? _testResult;
@@ -35,6 +36,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final local = await StorageService.getLocalUrl();
     final remote = await StorageService.getRemoteUrl();
     final mode = await StorageService.getConnectionMode();
+    final wakeWord = await StorageService.getWakeWordEnabled();
     final u = await StorageService.getUser();
 
     if (mounted) {
@@ -42,6 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _localUrlController.text = local;
         _remoteUrlController.text = remote;
         _connectionMode = mode;
+        _wakeWordEnabled = wakeWord;
         _user = u;
       });
     }
@@ -361,7 +364,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: const Color(0xFF1E293B),
         elevation: 0,
         title: const Text(
-          'تنظیمات AVA 9',
+          'تنظیمات AVA 10',
           style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
         ),
         centerTitle: true,
@@ -665,6 +668,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                 ),
               ),
+              const SizedBox(height: 16),
+
+              // Wake-Word (ava) Toggle Card
+              Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFF334155)),
+                ),
+                child: SwitchListTile(
+                  value: _wakeWordEnabled,
+                  onChanged: (val) async {
+                    setState(() {
+                      _wakeWordEnabled = val;
+                    });
+                    await StorageService.setWakeWordEnabled(val);
+                  },
+                  activeColor: const Color(0xFF10B981),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  secondary: const Icon(
+                    Icons.record_voice_over_rounded,
+                    color: Color(0xFF10B981),
+                  ),
+                  title: const Text(
+                    'بیدارباش صوتی (ava)',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  subtitle: const Text(
+                    'شنود سبک بومی برای کلمه «ava / آوا»؛ میکروفون در زمان سکوت روی سرور بسته می‌ماند تا مصرف توکن نداشته باشد.',
+                    style: TextStyle(
+                      color: Color(0xFF94A3B8),
+                      fontSize: 11,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ),
               const SizedBox(height: 24),
 
               // Logout Button
@@ -685,7 +730,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               // Version info footer
               const Center(
                 child: Text(
-                  'AVA 9 · نسخه 0.3.0+9',
+                  'AVA 10 · نسخه 2.0.0+10',
                   style: TextStyle(
                     color: Color(0xFF64748B),
                     fontSize: 12,

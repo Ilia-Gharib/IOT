@@ -112,3 +112,7 @@ mobile/android/app/build/
 mobile/**/*.apk
 mobile/**/*.aab
 mobile/**/*.log
+
+# Release APKs (do not commit binaries)
+releases/*.apk
+mobile/build/

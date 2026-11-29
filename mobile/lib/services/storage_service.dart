@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/auth_user.dart';
@@ -12,6 +13,9 @@ class StorageService {
   static const String _keyLastUsername = 'last_username';
   static const String _keyUserFloor = 'user_floor';
   static const String _keyConnectionMode = 'network_connection_mode';
+  static const String _keyWakeWordEnabled = 'wake_word_ava_enabled';
+
+  static final ValueNotifier<bool> wakeWordEnabledNotifier = ValueNotifier<bool>(true);
 
   static const String modeAuto = 'auto';
   static const String modeOffline = 'offline';
@@ -145,5 +149,18 @@ class StorageService {
     await prefs.remove(_keyToken);
     await prefs.remove(_keyUserJson);
     await prefs.remove(_keyUserFloor);
+  }
+
+  static Future<bool> getWakeWordEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool(_keyWakeWordEnabled) ?? true;
+    wakeWordEnabledNotifier.value = enabled;
+    return enabled;
+  }
+
+  static Future<void> setWakeWordEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyWakeWordEnabled, enabled);
+    wakeWordEnabledNotifier.value = enabled;
   }
 }
