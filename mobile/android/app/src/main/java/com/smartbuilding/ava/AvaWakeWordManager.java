@@ -45,6 +45,7 @@ public class AvaWakeWordManager {
     private boolean isListening = false;
     private boolean preferOffline = false;
     private String currentLanguage = "fa-IR";
+    private long sessionSeq = 0;
 
     private final Runnable restartRunnable = this::startSessionOnMain;
 
@@ -53,12 +54,20 @@ public class AvaWakeWordManager {
         this.listener = listener;
     }
 
+    private void runOnMain(Runnable task) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
+    }
+
     public boolean isRecognitionAvailable() {
         return SpeechRecognizer.isRecognitionAvailable(appContext);
     }
 
     public void start() {
-        mainHandler.post(() -> {
+        runOnMain(() -> {
             if (!isRecognitionAvailable()) {
                 listener.onWakeWordError(-1, "سرویس تشخیص گفتار اندروید در این دستگاه فعال نیست.");
                 return;
@@ -72,8 +81,9 @@ public class AvaWakeWordManager {
     }
 
     public void stop() {
-        mainHandler.post(() -> {
+        runOnMain(() -> {
             isEnabled = false;
+            sessionSeq++;
             mainHandler.removeCallbacks(restartRunnable);
             destroyRecognizerOnMain();
             setListeningState(false);
@@ -114,12 +124,14 @@ public class AvaWakeWordManager {
         if (!isEnabled) return;
         mainHandler.removeCallbacks(restartRunnable);
         destroyRecognizerOnMain();
+        final long activeSeq = ++sessionSeq;
 
         try {
             recognizer = SpeechRecognizer.createSpeechRecognizer(appContext);
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override
                 public void onReadyForSpeech(Bundle params) {
+                    if (activeSeq != sessionSeq || !isEnabled) return;
                     setListeningState(true);
                 }
 
@@ -137,10 +149,12 @@ public class AvaWakeWordManager {
 
                 @Override
                 public void onError(int error) {
+                    if (activeSeq != sessionSeq) return;
                     setListeningState(false);
+                    destroyRecognizerOnMain();
                     if (!isEnabled) return;
 
-                    long delayMs = 300;
+                    long delayMs = 350;
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                         isEnabled = false;
                         listener.onWakeWordError(error, "مجوز میکروفون برای بیدارباش صادر نشده است.");
@@ -156,20 +170,25 @@ public class AvaWakeWordManager {
                         delayMs = 1500;
                     } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
                             || error == SpeechRecognizer.ERROR_CLIENT) {
-                        delayMs = 600;
+                        delayMs = 700;
                     } else if (error == SpeechRecognizer.ERROR_AUDIO) {
                         delayMs = 900;
+                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH
+                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        delayMs = 350;
                     }
                     scheduleRestart(delayMs);
                 }
 
                 @Override
                 public void onResults(Bundle results) {
+                    if (activeSeq != sessionSeq) return;
                     handleRecognitionBundle(results, true);
                 }
 
                 @Override
                 public void onPartialResults(Bundle partialResults) {
+                    if (activeSeq != sessionSeq) return;
                     handleRecognitionBundle(partialResults, false);
                 }
 
@@ -193,6 +212,7 @@ public class AvaWakeWordManager {
         } catch (Exception e) {
             Log.w(TAG, "Failed to start SpeechRecognizer: " + e.getMessage());
             setListeningState(false);
+            destroyRecognizerOnMain();
             scheduleRestart(1200);
         }
     }
@@ -206,6 +226,7 @@ public class AvaWakeWordManager {
                 if (matched != null) {
                     Log.i(TAG, "Wake-word detected: " + matched + " (from: " + candidate + ")");
                     isEnabled = false;
+                    sessionSeq++;
                     mainHandler.removeCallbacks(restartRunnable);
                     destroyRecognizerOnMain();
                     setListeningState(false);
@@ -216,7 +237,8 @@ public class AvaWakeWordManager {
         }
         if (isFinal && isEnabled) {
             setListeningState(false);
-            scheduleRestart(250);
+            destroyRecognizerOnMain();
+            scheduleRestart(300);
         }
     }
 

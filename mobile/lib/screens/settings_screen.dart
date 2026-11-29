@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/connection_service.dart';
+import '../services/native_audio_bridge.dart';
 import '../services/storage_service.dart';
 import '../models/auth_user.dart';
 import '../models/connection_mode.dart';
@@ -347,6 +348,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _handleLogout() async {
+    await NativeAudioBridge().stopWakeWord();
     await StorageService.clearAuth();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
@@ -730,7 +732,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               // Version info footer
               const Center(
                 child: Text(
-                  'AVA 10 · نسخه 2.0.0+10',
+                  'AVA 10 · نسخه 2.0.10+10',
                   style: TextStyle(
                     color: Color(0xFF64748B),
                     fontSize: 12,

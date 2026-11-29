@@ -1,8 +1,15 @@
 # AVA Smart Building — ProGuard / R8 Rules
-# Keep Flutter engine entry points
+# Keep Flutter engine entry points & plugin registration
 -keep class io.flutter.** { *; }
 -keep class io.flutter.embedding.** { *; }
 -keep class io.flutter.plugin.** { *; }
+-keep class io.flutter.plugins.** { *; }
+-keepclassmembers class io.flutter.plugins.GeneratedPluginRegistrant { *; }
+
+# Keep Flutter Android plugins (record, permission_handler, connectivity, shared_preferences, path_provider)
+-keep class com.llfbandit.record.** { *; }
+-keep class com.baseflow.permissionhandler.** { *; }
+-keep class dev.fluttercommunity.plus.** { *; }
 
 # Keep our native bridge classes (MethodChannel / EventChannel handlers)
 -keep class com.smartbuilding.ava.** { *; }

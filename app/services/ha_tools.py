@@ -189,10 +189,13 @@ def build_ha_live_tools() -> List[types.Tool]:
 
 
 def _resolve_authorized_floor(raw_floor: Any, auth_user: AuthUser) -> int:
-    if raw_floor is None:
+    if raw_floor is None or (isinstance(raw_floor, str) and not raw_floor.strip()):
         target_floor = int(auth_user.default_floor)
     else:
-        target_floor = int(raw_floor)
+        try:
+            target_floor = int(float(raw_floor))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"شماره طبقه نامعتبر است: {raw_floor}") from exc
 
     allowed = set(auth_user.allowed_floors)
     if target_floor not in allowed:
@@ -287,7 +290,9 @@ async def execute_ha_tool_call(
                 if params.get("temperature") is not None:
                     service_data["value"] = float(params["temperature"])
             else:
-                if params.get("temperature") is not None:
+                if action in ("turn_on", "turn_off"):
+                    service = action
+                elif params.get("temperature") is not None:
                     service = action or "set_temperature"
                     service_data["temperature"] = float(params["temperature"])
                 elif params.get("hvac_mode") is not None:

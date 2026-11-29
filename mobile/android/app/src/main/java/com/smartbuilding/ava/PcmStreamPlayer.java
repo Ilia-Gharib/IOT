@@ -130,6 +130,9 @@ public class PcmStreamPlayer {
 
     private void writeToTrack(byte[] data, long chunkGen) {
         if (data == null || data.length < 2) return;
+        int usableLen = data.length & ~1; // Align to 16-bit PCM sample boundary
+        if (usableLen < 2) return;
+
         AudioTrack track;
         synchronized (trackLock) {
             if (chunkGen != generation.get()) return;
@@ -141,14 +144,19 @@ public class PcmStreamPlayer {
         notifyPlaybackState(true);
 
         int offset = 0;
-        while (offset < data.length && running.get() && chunkGen == generation.get()) {
-            int toWrite = data.length - offset;
+        while (offset < usableLen && running.get() && chunkGen == generation.get()) {
+            int toWrite = usableLen - offset;
             int written;
             synchronized (trackLock) {
                 if (audioTrack == null || chunkGen != generation.get()) break;
                 written = audioTrack.write(data, offset, toWrite);
+                if (written < 0) {
+                    Log.w(TAG, "AudioTrack write error code=" + written + "; releasing track for recovery.");
+                    releaseTrackLocked();
+                    break;
+                }
             }
-            if (written <= 0) {
+            if (written == 0) {
                 break;
             }
             offset += written;
@@ -266,6 +274,11 @@ public class PcmStreamPlayer {
         interruptAndFlush();
         if (writerThread != null) {
             writerThread.interrupt();
+            try {
+                writerThread.join(250);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
         synchronized (trackLock) {
             releaseTrackLocked();

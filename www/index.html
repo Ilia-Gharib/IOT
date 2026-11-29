@@ -2171,6 +2171,10 @@
       if (type === 'error') {
         const detail = ev.detail || 'خطا در ارتباط با نشست صوتی Gemini Live.';
         const code = ev.error_code || 'LIVE_ERROR';
+        if (isRecording || isStartingRecording || isPressActive) {
+          cancelActiveRecording();
+        }
+        stopAndFlushLivePlayback({ resetReplayBuffer: false });
         setUIState('error', 'خطا در نشست صوتی', code);
         setResponseMessage(detail, 'is-error', { assertive: true });
         setResponseMeta(code, 'is-error');
@@ -2273,6 +2277,10 @@
             handleSessionExpired('TOKEN_EXPIRED');
             finishReject(new Error('TOKEN_EXPIRED'));
             return;
+          }
+          if (isRecording || isStartingRecording || isPressActive) {
+            cancelActiveRecording();
+            setUIState('error', 'اتصال WebSocket قطع شد', `WS_CLOSED_${ev ? ev.code : 0}`);
           }
           if (!wasConnected) {
             finishReject(new Error(`WS_CLOSED_${ev ? ev.code : 0}`));
@@ -2631,8 +2639,6 @@
       }
       if (userSessionBar) userSessionBar.hidden = true;
       if (micBtn) micBtn.disabled = true;
-      if (textCommandInput) textCommandInput.disabled = true;
-      if (textCommandSendBtn) textCommandSendBtn.disabled = true;
       if (textCommandInput) textCommandInput.disabled = true;
       if (textCommandSendBtn) textCommandSendBtn.disabled = true;
 

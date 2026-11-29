@@ -113,6 +113,10 @@ mobile/**/*.apk
 mobile/**/*.aab
 mobile/**/*.log
 
-# Release APKs (do not commit binaries)
+# Release APKs & Keystores (never commit binaries or signing secrets)
 releases/*.apk
 mobile/build/
+*.jks
+*.keystore
+mobile/android/key.properties
+mobile/android/keystore.properties

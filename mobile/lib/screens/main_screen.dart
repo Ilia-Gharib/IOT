@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../models/auth_user.dart';
 import '../models/process_audio_response.dart';
@@ -265,7 +266,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _handleMicPcmChunk(dynamic pcmBytes, double rmsDb) {
+  void _handleMicPcmChunk(Uint8List pcmBytes, double rmsDb) {
     // محافظت Barge-in محلی هنگام پخش صدای دستیار
     if (_native.isPlayingNotifier.value) {
       if (rmsDb > _bargeInThresholdDb) {
@@ -509,12 +510,21 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         break;
 
       case LiveEventType.error:
+        final errCode = event.data?['error_code']?.toString() ?? '';
         final detail = event.data?['detail']?.toString() ?? 'خطا در نشست زنده Gemini Live';
+        _silenceSendTimer?.cancel();
+        _noSpeechTimeoutTimer?.cancel();
+        _idleSessionCloseTimer?.cancel();
+        _audio.stop();
+        _native.interruptAndFlush();
         setState(() {
           _errorMessage = detail;
           _micState = MicState.idle;
           _statusLabel = 'خطا در ارتباط زنده';
         });
+        if (errCode != 'AUTH_EXPIRED' && _wakeWordEnabled) {
+          _armWakeWord();
+        }
         break;
 
       case LiveEventType.disconnected:

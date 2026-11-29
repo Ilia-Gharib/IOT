@@ -62,7 +62,8 @@ class GeminiLiveService {
     return _conn.activeBaseUrl;
   }
 
-  Uri _buildWsUri(String httpBaseUrl) {
+  @visibleForTesting
+  Uri buildWsUri(String httpBaseUrl) {
     final base = Uri.parse(httpBaseUrl);
     final wsScheme = base.scheme == 'https' ? 'wss' : 'ws';
     final cleanPath = base.path.endsWith('/')
@@ -87,26 +88,27 @@ class GeminiLiveService {
     var baseUrl = await _resolveHttpBaseUrl();
     try {
       await _connectInternal(baseUrl, token, completer);
+      await completer.future;
       _conn.recordSuccess();
     } catch (e) {
       final failoverUrl = await _conn.handleRequestFailure(baseUrl);
       if (failoverUrl != baseUrl && !_manualClosing) {
         debugPrint('[GeminiLiveService] تلاش مجدد WebSocket روی آدرس جایگزین: $failoverUrl');
+        final retryCompleter = Completer<void>();
+        _connectCompleter = retryCompleter;
         try {
-          await _connectInternal(failoverUrl, token, completer);
+          await _connectInternal(failoverUrl, token, retryCompleter);
+          await retryCompleter.future;
           _conn.recordSuccess();
         } catch (e2) {
-          if (!completer.isCompleted) completer.completeError(e2);
           _connectCompleter = null;
           rethrow;
         }
       } else {
-        if (!completer.isCompleted) completer.completeError(e);
         _connectCompleter = null;
         rethrow;
       }
     }
-    return completer.future;
   }
 
   Future<void> _connectInternal(
@@ -114,8 +116,8 @@ class GeminiLiveService {
     String token,
     Completer<void> readyCompleter,
   ) async {
-    await _cleanupSocket(emitDisconnect: false);
-    final wsUri = _buildWsUri(baseUrl);
+    await _cleanupSocket(emitDisconnect: false, completePendingConnect: false);
+    final wsUri = buildWsUri(baseUrl);
     debugPrint('[GeminiLiveService] Connecting to $wsUri');
 
     final socket = await WebSocket.connect(
@@ -227,6 +229,12 @@ class GeminiLiveService {
           _connectCompleter = null;
         }
         if (!_manualClosing) {
+          if (closeCode == 1008) {
+            _eventController.add(const LiveEvent(LiveEventType.error, data: {
+              'error_code': 'AUTH_EXPIRED',
+              'detail': 'نشست کاربری شما منقضی یا نامعتبر است. لطفاً دوباره وارد شوید.',
+            }));
+          }
           _eventController.add(LiveEvent(LiveEventType.disconnected, data: {
             'close_code': closeCode,
           }));
@@ -278,11 +286,20 @@ class GeminiLiveService {
     await _cleanupSocket(emitDisconnect: false);
   }
 
-  Future<void> _cleanupSocket({required bool emitDisconnect}) async {
+  Future<void> _cleanupSocket({
+    required bool emitDisconnect,
+    bool completePendingConnect = true,
+  }) async {
     _pingTimer?.cancel();
     _pingTimer = null;
     _pendingAudioChunks.clear();
     _isConnected = false;
+    if (completePendingConnect &&
+        _connectCompleter != null &&
+        !_connectCompleter!.isCompleted) {
+      _connectCompleter!.completeError(Exception('اتصال WebSocket لغو شد.'));
+      _connectCompleter = null;
+    }
     await _wsSub?.cancel();
     _wsSub = null;
     if (_ws != null) {
