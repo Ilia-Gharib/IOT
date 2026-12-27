@@ -30,9 +30,21 @@ def test_web_client_uses_ws_live_and_has_no_legacy_offline_endpoints():
     assert "input_transcription" in html
     assert "output_transcription" in html
     assert "interrupt" in html
+    assert "pcm-capture-worklet.js" in html
+    assert "pcm-playback-worklet.js" in html
+    assert "createScriptProcessor" not in html
     assert "/process-audio" not in html
     assert "/play-response" not in html
     assert "/api/pending-event" not in html
+
+    with TestClient(main_app.app) as client:
+        cap_js = client.get("/pcm-capture-worklet.js")
+        assert cap_js.status_code == 200
+        assert "pcm-capture-processor" in cap_js.text
+
+        play_js = client.get("/pcm-playback-worklet.js")
+        assert play_js.status_code == 200
+        assert "pcm-playback-processor" in play_js.text
 
 
 @pytest.mark.parametrize("auth_mode", ["header", "query"])
@@ -60,6 +72,9 @@ def test_ws_live_end_to_end_text_and_pcm_via_fastapi_router(monkeypatch, tmp_pat
         with ws_ctx as ws:
             connected_ev = ws.receive_json()
             assert connected_ev["type"] == "status"
+            while connected_ev.get("status") in ("session_ready", "reconnecting"):
+                connected_ev = ws.receive_json()
+                assert connected_ev["type"] == "status"
             assert connected_ev["status"] == "connected"
             assert connected_ev["voice"] == "Zephyr"
             assert connected_ev["input_sample_rate"] == 16000

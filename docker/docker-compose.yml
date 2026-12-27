@@ -4,19 +4,21 @@ services:
     container_name: ava-ha-floor1
     restart: unless-stopped
     ports:
-      - "8124:8123"
+      - "127.0.0.1:8124:8123"
     volumes:
       - ./ha-floor1:/config
     environment:
       - TZ=Asia/Tehran
+      - AVA_HOUSE_ID=floor1
 
   ha-floor2:
     image: ghcr.io/home-assistant/home-assistant:stable
     container_name: ava-ha-floor2
     restart: unless-stopped
     ports:
-      - "8125:8123"
+      - "127.0.0.1:8125:8123"
     volumes:
       - ./ha-floor2:/config
     environment:
       - TZ=Asia/Tehran
+      - AVA_HOUSE_ID=floor2

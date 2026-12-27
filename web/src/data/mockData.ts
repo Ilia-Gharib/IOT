@@ -1,0 +1,227 @@
+import {
+  CategoryChip,
+  DeviceItem,
+  RoomIconId,
+  RoomItem,
+  SceneItem,
+} from '../types/ava';
+
+/**
+ * Exact filter chips from Stitch APP project (3774045408429098891)
+ */
+export const CATEGORY_CHIPS: CategoryChip[] = [
+  { id: 'all', label: 'همه', icon: 'grid' },
+  { id: 'climate', label: 'دما', icon: 'thermometer' },
+  { id: 'lighting', label: 'روشنایی', icon: 'lightbulb' },
+  { id: 'security', label: 'امنیت', icon: 'shield' },
+  { id: 'sensors', label: 'سنسورها', icon: 'activity' },
+  { id: 'audio', label: 'رسانه', icon: 'music' },
+  { id: 'kitchen', label: 'آشپزخانه', icon: 'utensils' },
+  { id: 'wearables', label: 'پوشیدنی‌ها', icon: 'watch' },
+];
+
+/**
+ * Exact 6 scenes from Stitch APP project (3774045408429098891)
+ */
+export const INITIAL_SCENES: SceneItem[] = [
+  {
+    id: 'sc-morning',
+    name: 'صبح بخیر',
+    subtitle: 'روشنایی ۸۰٪ • ۲۲°C',
+    icon: 'sun',
+    isOn: true,
+  },
+  {
+    id: 'sc-movie',
+    name: 'شب فیلم',
+    subtitle: 'پرده بسته • نور ملایم',
+    icon: 'film',
+    isOn: false,
+  },
+  {
+    id: 'sc-leave',
+    name: 'خروج از خانه',
+    subtitle: 'قفل • مسلح خارج',
+    icon: 'door',
+    isOn: false,
+  },
+  {
+    id: 'sc-night',
+    name: 'شب بخیر',
+    subtitle: 'نور ملایم • مسلح داخل',
+    icon: 'moon',
+    isOn: false,
+  },
+  {
+    id: 'sc-focus',
+    name: 'حالت تمرکز',
+    subtitle: 'میز ۹۰٪ • سکوت',
+    icon: 'sparkles',
+    isOn: false,
+  },
+  {
+    id: 'sc-welcome',
+    name: 'خوش‌آمدگویی',
+    subtitle: 'باز کردن قفل • ۲۲°C',
+    icon: 'briefcase',
+    isOn: false,
+  },
+];
+
+export const ROOM_ICON_OPTIONS: { id: RoomIconId; label: string }[] = [
+  { id: 'sofa', label: 'نشیمن' },
+  { id: 'bed', label: 'اتاق خواب' },
+  { id: 'utensils', label: 'آشپزخانه' },
+  { id: 'bath', label: 'سرویس' },
+  { id: 'lamp', label: 'پذیرایی' },
+  { id: 'briefcase', label: 'دفتر کار' },
+  { id: 'trees', label: 'تراس / باغ' },
+  { id: 'car', label: 'پارکینگ' },
+  { id: 'door', label: 'ورودی' },
+  { id: 'tv', label: 'رسانه' },
+  { id: 'wind', label: 'تهویه' },
+  { id: 'shield', label: 'امنیت' },
+];
+
+export const INITIAL_ROOMS: RoomItem[] = [
+  { id: 'living-room', name: 'نشیمن', icon: 'sofa', order: 0 },
+  { id: 'bedroom', name: 'اتاق خواب', icon: 'bed', order: 1 },
+  { id: 'kitchen', name: 'آشپزخانه', icon: 'utensils', order: 2 },
+];
+
+export const INITIAL_DEVICES: DeviceItem[] = [
+  // نشیمن (Living Room)
+  {
+    id: 'living-ceiling',
+    name: 'چراغ سقفی',
+    roomId: 'living-room',
+    category: 'lighting',
+    mode: 'switchable',
+    isOn: true,
+    subtitle: 'روشن · ۷۵٪',
+    valueBadge: '75%',
+    iconKey: 'light',
+    span: '2x1',
+    order: 0,
+  },
+  {
+    id: 'living-temp',
+    name: 'دمای نشیمن',
+    roomId: 'living-room',
+    category: 'sensors',
+    mode: 'alwaysOn',
+    isOn: true,
+    subtitle: 'همیشه روشن',
+    valueBadge: '23.5°',
+    iconKey: 'sensor',
+    span: '2x1',
+    order: 1,
+  },
+  {
+    id: 'living-ac',
+    name: 'اسپلیت پذیرایی',
+    roomId: 'living-room',
+    category: 'climate',
+    mode: 'switchable',
+    isOn: false,
+    subtitle: 'خاموش · ۲۲°',
+    valueBadge: '22°',
+    iconKey: 'climate',
+    span: '4x1',
+    order: 2,
+  },
+  {
+    id: 'living-speaker',
+    name: 'اسپیکر آوا',
+    roomId: 'living-room',
+    category: 'audio',
+    mode: 'switchable',
+    isOn: true,
+    subtitle: 'در حال پخش',
+    valueBadge: '60%',
+    iconKey: 'audio',
+    span: '2x1',
+    order: 3,
+  },
+  {
+    id: 'living-camera',
+    name: 'دوربین ورودی',
+    roomId: 'living-room',
+    category: 'security',
+    mode: 'switchable',
+    isOn: false,
+    disconnected: true,
+    subtitle: 'قطع',
+    iconKey: 'security',
+    span: '2x1',
+    order: 4,
+  },
+
+  // اتاق خواب (Bedroom)
+  {
+    id: 'bed-lamp',
+    name: 'آباژور کنار تخت',
+    roomId: 'bedroom',
+    category: 'lighting',
+    mode: 'switchable',
+    isOn: true,
+    subtitle: 'نور گرم · ۴۰٪',
+    valueBadge: '40%',
+    iconKey: 'lamp',
+    span: '2x1',
+    order: 0,
+  },
+  {
+    id: 'bed-watch',
+    name: 'ساعت هوشمند',
+    roomId: 'bedroom',
+    category: 'wearables',
+    mode: 'alwaysOn',
+    isOn: true,
+    subtitle: 'متصل',
+    valueBadge: '84%',
+    iconKey: 'wearable',
+    span: '2x1',
+    order: 1,
+  },
+  {
+    id: 'bed-curtain',
+    name: 'پرده هوشمند',
+    roomId: 'bedroom',
+    category: 'lighting',
+    mode: 'switchable',
+    isOn: false,
+    subtitle: 'بسته · ۰٪',
+    valueBadge: '0%',
+    iconKey: 'curtain',
+    span: '4x1',
+    order: 2,
+  },
+
+  // آشپزخانه (Kitchen)
+  {
+    id: 'kitchen-fridge',
+    name: 'یخچال و فریزر',
+    roomId: 'kitchen',
+    category: 'kitchen',
+    mode: 'alwaysOn',
+    isOn: true,
+    subtitle: 'متصل · ۴°',
+    valueBadge: '4°',
+    iconKey: 'kitchen',
+    span: '2x1',
+    order: 0,
+  },
+  {
+    id: 'kitchen-linear',
+    name: 'نور خطی کابینت',
+    roomId: 'kitchen',
+    category: 'lighting',
+    mode: 'switchable',
+    isOn: false,
+    subtitle: 'خاموش',
+    iconKey: 'led_strip',
+    span: '2x1',
+    order: 1,
+  },
+];

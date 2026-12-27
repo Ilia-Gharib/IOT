@@ -1,0 +1,17 @@
+{
+  "wifi_adapter": "Wi-Fi",
+  "ethernet_adapter": "Ethernet",
+  "wifi_static_ip": "192.168.1.230",
+  "ethernet_static_ip": "192.168.1.231",
+  "prefix_length": 24,
+  "fallback_gateway": "192.168.1.1",
+  "fallback_dns": [
+    "192.168.1.1",
+    "1.1.1.1"
+  ],
+  "verify_timeout_seconds": 30,
+  "network_mode": "auto",
+  "set_private_profile": true,
+  "start_cloudflare_tunnel": true,
+  "server_port": 8000
+}

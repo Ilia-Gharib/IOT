@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'models/auth_user.dart';
@@ -7,19 +8,41 @@ import 'screens/main_screen.dart';
 import 'services/connection_service.dart';
 import 'services/storage_service.dart';
 
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+Future<void> main() async {
+  await runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
 
-  // آغاز پایش وضعیت اتصال به سرور محلی و راه‌دور و به‌روزرسانی اولیه آدرس کلودفلر از هاست
-  ConnectionService().startMonitoring();
-  unawaited(ConnectionService().refreshRemoteUrlFromDiscovery());
+    FlutterError.onError = (FlutterErrorDetails details) {
+      FlutterError.presentError(details);
+      debugPrint('[FlutterError] ${details.exceptionAsString()}');
+    };
 
-  final AuthUser? savedUser = await StorageService.getUser();
-  final String? savedToken = await StorageService.getToken();
+    PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+      debugPrint('[PlatformDispatcherError] $error\n$stack');
+      return true;
+    };
 
-  final bool isLoggedIn = savedUser != null && savedToken != null && savedToken.isNotEmpty;
+    try {
+      // آغاز پایش وضعیت اتصال به سرور محلی و راه‌دور
+      ConnectionService().startMonitoring();
+    } catch (e) {
+      debugPrint('[Main] ConnectionService startMonitoring warning: $e');
+    }
 
-  runApp(AvaApp(initialUser: isLoggedIn ? savedUser : null));
+    AuthUser? savedUser;
+    String? savedToken;
+    try {
+      savedUser = await StorageService.getUser();
+      savedToken = await StorageService.getToken();
+    } catch (e) {
+      debugPrint('[Main] Failed reading cached auth state: $e');
+    }
+
+    final bool isLoggedIn = savedUser != null && savedToken != null && savedToken.isNotEmpty;
+    runApp(AvaApp(initialUser: isLoggedIn ? savedUser : null));
+  }, (Object error, StackTrace stack) {
+    debugPrint('[UncaughtZoneError] $error\n$stack');
+  });
 }
 
 class AvaApp extends StatelessWidget {

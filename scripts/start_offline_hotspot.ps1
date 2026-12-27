@@ -3,7 +3,7 @@
 # 100% Offline Windows Mobile Hotspot / SoftAP Manager (Ava-IoT)
 # Bypasses Windows Internet requirement using Microsoft KM-TEST Loopback Adapter (Ethernet 2)
 # Configures SSID "Ava-IoT", WPA2 Passphrase "12345678", Gateway IP 192.168.137.1
-# Opens & Verifies Firewall TCP Port 8000
+# Opens & Verifies Firewall TCP Port 8000 and UDP Port 8001
 # ==============================================================================
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -28,28 +28,47 @@ if (-not $isAdmin) {
 }
 
 # ------------------------------------------------------------------------------
-# 2. Configure Windows Firewall (TCP Port 8000 on Domain, Private, Public)
+# 2. Configure Windows Firewall (TCP Port 8000 & UDP Port 8001 on Any Profile)
 # ------------------------------------------------------------------------------
 try {
-    $ruleName = "SmartBuildingVoiceGatewayPort8000"
-    $existingRule = Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue
-    if (-not $existingRule) {
-        $existingRule = Get-NetFirewallRule -DisplayName "Smart Building Voice Gateway (Port 8000)" -ErrorAction SilentlyContinue
-    }
-    if (-not $existingRule) {
-        New-NetFirewallRule -Name $ruleName `
-            -DisplayName "Smart Building Voice Gateway (Port 8000)" `
-            -Direction Inbound `
-            -Action Allow `
-            -Protocol TCP `
-            -LocalPort 8000 `
-            -Profile Any `
-            -Description "Allows mobile app connections to Smart Building Voice Gateway (Port 8000)" `
-            -ErrorAction SilentlyContinue | Out-Null
-        Write-Host "[✓] Windows Firewall rule created for TCP port 8000 (Any Profile)." -ForegroundColor Green
-    } else {
-        Set-NetFirewallRule -Name $existingRule.Name -Enabled True -Profile Any -Action Allow -ErrorAction SilentlyContinue | Out-Null
-        Write-Host "[✓] Windows Firewall rule for TCP port 8000 is active." -ForegroundColor Green
+    $rules = @(
+        @{
+            Name        = "SmartBuildingVoiceGatewayPort8000"
+            DisplayName = "Smart Building Voice Gateway (Port 8000)"
+            Protocol    = "TCP"
+            Port        = 8000
+            Description = "Allows mobile app HTTP/WebSocket connections to Smart Building Voice Gateway (TCP 8000)"
+        },
+        @{
+            Name        = "SmartBuildingVoiceGatewayDiscoveryUDP8001"
+            DisplayName = "Smart Building Voice Gateway UDP Discovery (Port 8001)"
+            Protocol    = "UDP"
+            Port        = 8001
+            Description = "Allows LAN UDP Broadcast auto-discovery for Smart Building Voice Gateway (UDP 8001)"
+        }
+    )
+
+    foreach ($r in $rules) {
+        $existingRule = Get-NetFirewallRule -Name $r.Name -ErrorAction SilentlyContinue
+        if (-not $existingRule) {
+            $existingRule = Get-NetFirewallRule -DisplayName $r.DisplayName -ErrorAction SilentlyContinue
+        }
+        if (-not $existingRule) {
+            New-NetFirewallRule -Name $r.Name `
+                -DisplayName $r.DisplayName `
+                -Direction Inbound `
+                -Action Allow `
+                -Protocol $r.Protocol `
+                -LocalPort $r.Port `
+                -RemoteAddress LocalSubnet `
+                -Profile Any `
+                -Description $r.Description `
+                -ErrorAction SilentlyContinue | Out-Null
+            Write-Host "[✓] Windows Firewall rule created for $($r.Protocol) port $($r.Port) (LocalSubnet)." -ForegroundColor Green
+        } else {
+            Set-NetFirewallRule -Name $existingRule.Name -Enabled True -Profile Any -RemoteAddress LocalSubnet -Action Allow -ErrorAction SilentlyContinue | Out-Null
+            Write-Host "[✓] Windows Firewall rule for $($r.Protocol) port $($r.Port) is active." -ForegroundColor Green
+        }
     }
 } catch {
     Write-Host "[!] Firewall rule notice: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -125,10 +144,25 @@ try {
 } catch {}
 
 # ------------------------------------------------------------------------------
-# 5. Start Mobile Hotspot via WinRT API (SSID: Ava-IoT, Password: 12345678)
+# 5. Start Mobile Hotspot via WinRT API (reads HOTSPOT_SSID / HOTSPOT_PASSWORD from .env)
 # ------------------------------------------------------------------------------
-$targetSsid = "Ava-IoT"
-$targetPass = "12345678"
+$envFile = Join-Path (Split-Path -Parent $PSScriptRoot) ".env"
+if (Test-Path $envFile) {
+    Get-Content $envFile -Encoding UTF8 | ForEach-Object {
+        $l = $_.Trim()
+        if ($l -and -not $l.StartsWith("#") -and $l -match "^(HOTSPOT_SSID|HOTSPOT_PASSWORD)=(.*)$") {
+            $val = $matches[2].Trim().Trim('"').Trim("'")
+            [System.Environment]::SetEnvironmentVariable($matches[1], $val, "Process")
+        }
+    }
+}
+$targetSsid = [System.Environment]::GetEnvironmentVariable("HOTSPOT_SSID")
+if ([string]::IsNullOrWhiteSpace($targetSsid)) { $targetSsid = "Ava-IoT" }
+$targetPass = [System.Environment]::GetEnvironmentVariable("HOTSPOT_PASSWORD")
+if ([string]::IsNullOrWhiteSpace($targetPass) -or $targetPass -eq "change_this_hotspot_passphrase") {
+    Write-Host "[!] Warning: HOTSPOT_PASSWORD is not set in .env; using fallback local passphrase. Set HOTSPOT_PASSWORD in .env for security." -ForegroundColor Yellow
+    $targetPass = "12345678"
+}
 
 try {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime

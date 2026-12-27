@@ -610,6 +610,109 @@
       text-align: center;
     }
 
+    .wake-controls {
+      margin-top: 0.7rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .wake-btn {
+      min-height: 40px;
+      padding: 0.45rem 1rem;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-blue-tint);
+      background: var(--surface-blue-tint);
+      color: var(--accent-blue);
+      font-family: inherit;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      transition: background var(--motion-fast), border-color var(--motion-fast), color var(--motion-fast);
+    }
+
+    .wake-btn.is-armed {
+      background: rgba(52, 211, 153, 0.14);
+      border-color: rgba(52, 211, 153, 0.48);
+      color: var(--accent-green);
+    }
+
+    .wake-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .floor-devices-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 0.65rem;
+      margin-top: 0.6rem;
+    }
+
+    .floor-device-item {
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      border-radius: 0.85rem;
+      padding: 0.7rem 0.85rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+    }
+
+    .floor-device-item.is-on {
+      border-color: rgba(52, 211, 153, 0.45);
+    }
+
+    .floor-device-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .floor-device-name {
+      font-size: 0.83rem;
+      font-weight: 600;
+      color: var(--text-main);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .floor-device-meta {
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      direction: ltr;
+      text-align: end;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .floor-device-btn {
+      min-height: 32px;
+      padding: 0.25rem 0.7rem;
+      border-radius: 0.6rem;
+      border: 1px solid var(--border-blue-tint);
+      background: var(--surface-blue-tint);
+      color: var(--accent-blue);
+      font-family: inherit;
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .floor-device-btn.is-on {
+      background: rgba(248, 113, 113, 0.14);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: var(--text-error-soft);
+    }
+
     .live-text-form {
       margin-top: 0.85rem;
       width: 100%;
@@ -1448,6 +1551,15 @@
         <div class="response-meta ltr" id="responseMeta" dir="ltr" hidden></div>
         <button type="button" class="replay-btn" id="replayBtn" hidden>پخش مجدد پاسخ صوتی</button>
       </div>
+
+      <div class="card" id="floorDevicesCard">
+        <div class="card-label">
+          <span id="floorDevicesTitle">تجهیزات مجاز طبقه شما</span>
+          <button type="button" id="refreshFloorDevicesBtn" class="mini-btn">بروزرسانی</button>
+        </div>
+        <div id="floorDevicesStatus" style="font-size:0.78rem;color:var(--text-muted);">در انتظار بارگذاری...</div>
+        <div id="floorDevicesGrid" class="floor-devices-grid"></div>
+      </div>
     </main>
 
     <!-- Admin Control & Telemetry Dashboard (Unlocked only for role === 'admin') -->
@@ -1525,6 +1637,11 @@
         </button>
       </div>
       <p class="mic-hint" id="micHint">نگه دارید، صحبت کنید و سپس رها کنید</p>
+      <div class="wake-controls">
+        <button type="button" id="wakeToggleBtn" class="wake-btn" disabled>
+          <span>شروع گوش‌به‌زنگ «هی آوا»</span>
+        </button>
+      </div>
       <form id="textCommandForm" class="live-text-form" autocomplete="off">
         <input
           type="text"
@@ -1795,13 +1912,26 @@
     const responseMeta = document.getElementById('responseMeta');
     const replayBtn = document.getElementById('replayBtn');
     const micHint = document.getElementById('micHint');
+    const wakeToggleBtn = document.getElementById('wakeToggleBtn');
+    const floorDevicesTitle = document.getElementById('floorDevicesTitle');
+    const floorDevicesStatus = document.getElementById('floorDevicesStatus');
+    const floorDevicesGrid = document.getElementById('floorDevicesGrid');
+    const refreshFloorDevicesBtn = document.getElementById('refreshFloorDevicesBtn');
     const textCommandForm = document.getElementById('textCommandForm');
     const textCommandInput = document.getElementById('textCommandInput');
     const textCommandSendBtn = document.getElementById('textCommandSendBtn');
 
     const AUTH_STORAGE_KEY = 'sb_voice_auth_v1';
+    const WAKE_PREF_STORAGE_KEY = 'ava_wake_word_enabled';
     const LIVE_INPUT_SAMPLE_RATE = 16000;
     const LIVE_OUTPUT_SAMPLE_RATE = 24000;
+    const JITTER_BUFFER_MS = 110;
+    const BARGE_IN_DB_THRESHOLD = -18.0;
+    const VAD_SPEECH_DB_BASE = -38.0;
+    const VAD_HANGOVER_FRAMES = 10;
+    const VAD_MAX_SPEAKING_FRAMES = 250; // ~8s max single utterance segment before forced end
+    const SILENCE_AUTO_RETURN_MS = 9000;
+    const MAX_CLIENT_RECONNECT_ATTEMPTS = 5;
 
     let authState = {
       token: null,
@@ -1817,34 +1947,137 @@
     let isPressActive = false;
     let isStartingRecording = false;
     let isRecording = false;
-    let isProcessing = false;
-    let stageTimers = [];
+    let isHandsFreeSession = false;
+    let sessionTransitionLock = false;
 
-    // Gemini 3.8 Live WebSocket & Web Audio API Streaming State
+    const AUDIO_CAPTURE_CONSTRAINTS = {
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    };
+    let adminPollInFlight = false;
+    let transcriptRafPending = false;
+    let responseRafPending = false;
+    let pendingResponseState = null;
+
+    // Gemini 4 Live WebSocket & Unified AudioWorklet Streaming State
     let liveWs = null;
     let liveWsConnectingPromise = null;
     let liveWsConnected = false;
+    let liveSessionDesired = false;
+    let liveManualClosing = false;
+    let liveSessionId = '';
+    let liveReconnectAttempt = 0;
+    let liveReconnectCountTotal = 0;
+    let liveReconnectTimer = null;
+    let liveQuotaCooldownUntil = 0;
     let livePingTimer = null;
+    let liveLastTrafficAt = 0;
     let liveIdleCloseTimer = null;
+    let silenceReturnTimer = null;
+    let vadHangoverRemaining = 0;
+    let vadWasSpeaking = false;
+    let vadSpeakingFrames = 0;
+    let vadNoiseFloorDb = -54.0;
     const pendingAudioSendQueue = [];
 
-    let captureAudioCtx = null;
+    let sharedAudioCtx = null;
+    let workletsLoadedForCtx = null;
+    let workletsLoadPromise = null;
+
     let captureMediaStream = null;
     let captureSourceNode = null;
-    let captureProcessorNode = null;
+    let captureWorkletNode = null;
     let captureSilentGain = null;
 
-    let playbackAudioCtx = null;
-    let nextPlaybackTime = 0;
-    const activePlaybackSources = new Set();
+    let playbackWorkletNode = null;
+    let isAssistantSpeaking = false;
+    let loudSpeechFrames = 0;
+    let playbackUnderrunCount = 0;
+    let fallbackNextPlayTime = 0;
+    const activeFallbackSources = new Set();
+
     let lastAssistantPcmChunks = [];
     let currentTurnInputParts = [];
     let currentTurnOutputParts = [];
     let liveTurnComplete = true;
 
-    function buildLiveWsUrl() {
+    // Diagnostics counters (chunk timing, reconnects, underruns)
+    let diagLastInSentAt = 0;
+    let diagLastOutRecvAt = 0;
+    let diagOutMaxGapMs = 0;
+
+    // Always-listening "هی آوا" / "Hey AVA" Wake-Word State
+    let wakeArmed = false;
+    let wakeRecognition = null;
+    let wakeRestartTimer = null;
+    let wakeFallbackStream = null;
+    let wakeFallbackSource = null;
+    let wakeFallbackWorklet = null;
+    let wakeFallbackGain = null;
+    let wakeFallbackInSpeech = false;
+    let wakeFallbackSilenceFrames = 0;
+    let wakeFallbackNoiseDb = -52.0;
+    let wakeFallbackBuffers = [];
+    let wakeFallbackVerifying = false;
+    let wakeGestureHooked = false;
+
+    function buildLiveWsUrl({ resume = false } = {}) {
       const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${wsProto}//${window.location.host}/ws/live?token=${encodeURIComponent(authState.token || '')}`;
+      const params = new URLSearchParams();
+      if (resume && liveSessionId) {
+        params.set('resume_session', liveSessionId);
+      }
+      const qs = params.toString();
+      return `${wsProto}//${window.location.host}/ws/live${qs ? '?' + qs : ''}`;
+    }
+
+    async function apiFetchJson(url, options = {}) {
+      const headers = { ...(options.headers || {}) };
+      if (authState.token && !headers.Authorization) {
+        headers.Authorization = `Bearer ${authState.token}`;
+      }
+      const resp = await fetch(url, { cache: 'no-store', ...options, headers });
+      if (resp.status === 401) {
+        handleSessionExpired('TOKEN_EXPIRED');
+        throw new Error('UNAUTHORIZED');
+      }
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      const data = ct.includes('application/json') ? await resp.json() : {};
+      return { resp, data };
+    }
+
+    function uint8ToBase64(bytes) {
+      let bin = '';
+      const CHUNK = 8192;
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+      }
+      return btoa(bin);
+    }
+
+    function scheduleTranscriptRender() {
+      if (transcriptRafPending) return;
+      transcriptRafPending = true;
+      requestAnimationFrame(() => {
+        transcriptRafPending = false;
+        transcriptText.textContent = mergeTranscriptChunks(currentTurnInputParts) || '—';
+      });
+    }
+
+    function scheduleResponseRender(text, stateClass) {
+      pendingResponseState = { text, stateClass };
+      if (responseRafPending) return;
+      responseRafPending = true;
+      requestAnimationFrame(() => {
+        responseRafPending = false;
+        if (pendingResponseState) {
+          setResponseMessage(pendingResponseState.text, pendingResponseState.stateClass);
+        }
+      });
     }
 
     function mergeTranscriptChunks(chunks) {
@@ -1870,33 +2103,141 @@
       }
     }
 
+    function clearSilenceReturnTimer() {
+      if (silenceReturnTimer) {
+        clearTimeout(silenceReturnTimer);
+        silenceReturnTimer = null;
+      }
+    }
+
+    function scheduleSilenceAutoReturn() {
+      clearSilenceReturnTimer();
+      if (!isHandsFreeSession || !wakeArmed) return;
+      silenceReturnTimer = setTimeout(() => {
+        if (isHandsFreeSession && !isAssistantSpeaking && liveTurnComplete) {
+          console.info('[AVA] Silence timeout reached -> returning to Hey Ava wake-word standby.');
+          void endHandsFreeToStandby();
+        }
+      }, SILENCE_AUTO_RETURN_MS);
+    }
+
     function scheduleLiveIdleClose() {
       clearLiveIdleCloseTimer();
       liveIdleCloseTimer = setTimeout(() => {
-        if (!isRecording && !isPressActive && activePlaybackSources.size === 0 && liveTurnComplete) {
-          closeLiveWebSocket();
+        if (!isRecording && !isPressActive && !isHandsFreeSession && !isAssistantSpeaking && liveTurnComplete) {
+          closeLiveWebSocket({ manual: true });
         }
-      }, 45000);
+      }, 9000);
     }
 
-    function ensurePlaybackAudioContext() {
+    async function ensureSharedAudioEngine() {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
-      if (!playbackAudioCtx || playbackAudioCtx.state === 'closed') {
-        try {
-          playbackAudioCtx = new AudioCtx({ sampleRate: LIVE_OUTPUT_SAMPLE_RATE });
-        } catch (_) {
-          playbackAudioCtx = new AudioCtx();
+      if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+        sharedAudioCtx = new AudioCtx({ latencyHint: 'interactive' });
+        workletsLoadedForCtx = null;
+        workletsLoadPromise = null;
+        playbackWorkletNode = null;
+      }
+      if (sharedAudioCtx.state === 'suspended') {
+        await sharedAudioCtx.resume().catch(() => {});
+      }
+      if (sharedAudioCtx.audioWorklet && workletsLoadedForCtx !== sharedAudioCtx) {
+        if (!workletsLoadPromise) {
+          workletsLoadPromise = Promise.all([
+            sharedAudioCtx.audioWorklet.addModule('/pcm-capture-worklet.js'),
+            sharedAudioCtx.audioWorklet.addModule('/pcm-playback-worklet.js'),
+          ]).then(() => {
+            workletsLoadedForCtx = sharedAudioCtx;
+            ensurePlaybackWorkletNode();
+          }).catch((err) => {
+            console.warn('[AudioWorklet] Failed to load worklet modules:', err);
+            workletsLoadPromise = null;
+          });
         }
+        await workletsLoadPromise;
+      } else {
+        ensurePlaybackWorkletNode();
       }
-      if (playbackAudioCtx.state === 'suspended') {
-        playbackAudioCtx.resume().catch(() => {});
+      return sharedAudioCtx;
+    }
+
+    function ensurePlaybackWorkletNode() {
+      if (!sharedAudioCtx || !sharedAudioCtx.audioWorklet || workletsLoadedForCtx !== sharedAudioCtx) {
+        return null;
       }
-      return playbackAudioCtx;
+      if (playbackWorkletNode) return playbackWorkletNode;
+
+      const node = new AudioWorkletNode(sharedAudioCtx, 'pcm-playback-processor', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        processorOptions: {
+          inputSampleRate: LIVE_OUTPUT_SAMPLE_RATE,
+          jitterBufferMs: JITTER_BUFFER_MS,
+        },
+      });
+      node.port.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.type !== 'state') return;
+
+        isAssistantSpeaking = Boolean(msg.playing);
+        if (typeof msg.underruns === 'number' && msg.underruns > playbackUnderrunCount) {
+          playbackUnderrunCount = msg.underruns;
+          console.warn(`[AudioPlayback] Jitter underrun #${playbackUnderrunCount} (buffered=${msg.bufferedMs}ms)`);
+          sendLiveJson({ type: 'telemetry', playback_underruns: playbackUnderrunCount });
+        }
+
+        if (isAssistantSpeaking) {
+          clearSilenceReturnTimer();
+          if (!isRecording && canUseVoiceController()) {
+            setUIState('playing', 'در حال پخش صدای آوا...', 'STREAMING AUDIO');
+          }
+        } else if (liveTurnComplete && canUseVoiceController()) {
+          if (isHandsFreeSession) {
+            setUIState('listening', 'در حال گوش دادن (صحبت کنید)...', 'HANDS-FREE');
+            scheduleSilenceAutoReturn();
+          } else if (!isRecording) {
+            setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
+            if (lastAssistantPcmChunks.length > 0) {
+              showReplayButton('local-pcm');
+            }
+            scheduleLiveIdleClose();
+          }
+        }
+      };
+      node.connect(sharedAudioCtx.destination);
+      playbackWorkletNode = node;
+      return playbackWorkletNode;
+    }
+
+    function playWakeChime() {
+      if (!sharedAudioCtx || sharedAudioCtx.state !== 'running') return;
+      try {
+        const now = sharedAudioCtx.currentTime;
+        const osc = sharedAudioCtx.createOscillator();
+        const gain = sharedAudioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(659.25, now);
+        osc.frequency.setValueAtTime(880.0, now + 0.09);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+        osc.connect(gain);
+        gain.connect(sharedAudioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.23);
+      } catch (_) {}
     }
 
     function stopAndFlushLivePlayback({ resetReplayBuffer = false } = {}) {
-      for (const src of activePlaybackSources) {
+      isAssistantSpeaking = false;
+      if (playbackWorkletNode) {
+        try {
+          playbackWorkletNode.port.postMessage({ type: 'flush' });
+        } catch (_) {}
+      }
+      for (const src of activeFallbackSources) {
         try {
           src.onended = null;
           src.stop();
@@ -1905,8 +2246,8 @@
           src.disconnect();
         } catch (_) {}
       }
-      activePlaybackSources.clear();
-      nextPlaybackTime = 0;
+      activeFallbackSources.clear();
+      fallbackNextPlayTime = 0;
       if (resetReplayBuffer) {
         lastAssistantPcmChunks = [];
         hideReplayButton();
@@ -1918,100 +2259,92 @@
 
     function playPcm24kChunk(arrayBuffer, { saveForReplay = true } = {}) {
       if (!arrayBuffer || arrayBuffer.byteLength < 2) return;
-      const ctx = ensurePlaybackAudioContext();
-      if (!ctx) return;
+      const nowMs = performance.now();
+      if (diagLastOutRecvAt > 0) {
+        const gap = nowMs - diagLastOutRecvAt;
+        if (gap > diagOutMaxGapMs) diagOutMaxGapMs = gap;
+        if (gap > 200) {
+          console.debug(`[AudioDiag] Outbound PCM gap=${gap.toFixed(1)}ms (max=${diagOutMaxGapMs.toFixed(1)}ms)`);
+        }
+      }
+      diagLastOutRecvAt = nowMs;
 
-      const pcmView = new Int16Array(arrayBuffer);
-      if (pcmView.length === 0) return;
+      const alignedLen = arrayBuffer.byteLength & ~1;
+      if (alignedLen < 2) return;
+      const pcmSlice = alignedLen === arrayBuffer.byteLength ? arrayBuffer : arrayBuffer.slice(0, alignedLen);
 
       if (saveForReplay) {
-        lastAssistantPcmChunks.push(new Int16Array(pcmView));
+        if (lastAssistantPcmChunks.length > 400) {
+          lastAssistantPcmChunks = [];
+        }
+        lastAssistantPcmChunks.push(new Int16Array(pcmSlice.slice(0)));
       }
 
+      if (playbackWorkletNode) {
+        const copyForTransfer = alignedLen === arrayBuffer.byteLength && !saveForReplay
+          ? pcmSlice
+          : pcmSlice.slice(0);
+        playbackWorkletNode.port.postMessage(
+          { type: 'pcm', buffer: copyForTransfer },
+          [copyForTransfer]
+        );
+        return;
+      }
+
+      // Fallback only if browser has no AudioWorklet support
+      if (!sharedAudioCtx) return;
+      const pcmView = new Int16Array(pcmSlice);
       const float32 = new Float32Array(pcmView.length);
       for (let i = 0; i < pcmView.length; i++) {
         float32[i] = pcmView[i] / 32768.0;
       }
-
-      const buffer = ctx.createBuffer(1, float32.length, LIVE_OUTPUT_SAMPLE_RATE);
+      const buffer = sharedAudioCtx.createBuffer(1, float32.length, LIVE_OUTPUT_SAMPLE_RATE);
       buffer.copyToChannel(float32, 0);
-
-      const source = ctx.createBufferSource();
+      const source = sharedAudioCtx.createBufferSource();
       source.buffer = buffer;
-      source.connect(ctx.destination);
-
-      const now = ctx.currentTime;
-      const startAt = Math.max(now + 0.015, nextPlaybackTime);
-      nextPlaybackTime = startAt + buffer.duration;
-
-      activePlaybackSources.add(source);
-      if (!isRecording && canUseVoiceController()) {
-        setUIState('playing', 'در حال پخش صدای آوا (Zephyr)...', 'STREAMING AUDIO');
-      }
-
+      source.connect(sharedAudioCtx.destination);
+      const now = sharedAudioCtx.currentTime;
+      const startAt = Math.max(now + 0.11, fallbackNextPlayTime);
+      fallbackNextPlayTime = startAt + buffer.duration;
+      activeFallbackSources.add(source);
+      isAssistantSpeaking = true;
       source.onended = () => {
-        activePlaybackSources.delete(source);
-        if (activePlaybackSources.size === 0) {
-          nextPlaybackTime = 0;
-          if (liveTurnComplete && !isRecording && canUseVoiceController()) {
-            setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
-            if (lastAssistantPcmChunks.length > 0) {
-              showReplayButton('local-pcm');
-            }
-            scheduleLiveIdleClose();
-          }
+        activeFallbackSources.delete(source);
+        if (activeFallbackSources.size === 0) {
+          fallbackNextPlayTime = 0;
+          isAssistantSpeaking = false;
         }
       };
-
       source.start(startAt);
     }
 
-    function replayLastAssistantPcm() {
+    async function replayLastAssistantPcm() {
       if (!lastAssistantPcmChunks.length || !canUseVoiceController()) return;
+      await ensureSharedAudioEngine();
       stopAndFlushLivePlayback({ resetReplayBuffer: false });
-      const ctx = ensurePlaybackAudioContext();
-      if (!ctx) return;
       liveTurnComplete = true;
       for (const chunk of lastAssistantPcmChunks) {
         playPcm24kChunk(chunk.buffer, { saveForReplay: false });
       }
-    }
-
-    function downsampleFloat32ToInt16Pcm(inputFloat32, inputRate, targetRate = LIVE_INPUT_SAMPLE_RATE) {
-      if (!inputFloat32 || inputFloat32.length === 0) return new Int16Array(0);
-      if (inputRate === targetRate) {
-        const out = new Int16Array(inputFloat32.length);
-        for (let i = 0; i < inputFloat32.length; i++) {
-          const s = Math.max(-1, Math.min(1, inputFloat32[i]));
-          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        }
-        return out;
+      if (playbackWorkletNode) {
+        playbackWorkletNode.port.postMessage({ type: 'turnComplete' });
       }
-      const ratio = inputRate / targetRate;
-      const outLen = Math.max(1, Math.floor(inputFloat32.length / ratio));
-      const out = new Int16Array(outLen);
-      for (let i = 0; i < outLen; i++) {
-        const pos = i * ratio;
-        const idx = Math.floor(pos);
-        const frac = pos - idx;
-        const s0 = inputFloat32[idx] || 0;
-        const s1 = inputFloat32[Math.min(idx + 1, inputFloat32.length - 1)] || s0;
-        const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
-        out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-      }
-      return out;
     }
 
-    function clearAudioQueue() {
-      stopAndFlushLivePlayback({ resetReplayBuffer: false });
-    }
-
-    function stopActiveAudio() {
-      stopAndFlushLivePlayback({ resetReplayBuffer: false });
-    }
-
-    function closeLiveWebSocket() {
+    function closeLiveWebSocket({ manual = true } = {}) {
       clearLiveIdleCloseTimer();
+      clearSilenceReturnTimer();
+      if (manual) {
+        liveManualClosing = true;
+        liveSessionDesired = false;
+        liveSessionId = '';
+        vadHangoverRemaining = 0;
+        vadWasSpeaking = false;
+      }
+      if (liveReconnectTimer) {
+        clearTimeout(liveReconnectTimer);
+        liveReconnectTimer = null;
+      }
       if (livePingTimer) {
         clearInterval(livePingTimer);
         livePingTimer = null;
@@ -2044,10 +2377,19 @@
 
     function sendLivePcmChunk(pcmArrayBuffer) {
       if (!pcmArrayBuffer || pcmArrayBuffer.byteLength === 0) return;
+      const nowMs = performance.now();
+      if (diagLastInSentAt > 0) {
+        const delta = nowMs - diagLastInSentAt;
+        if (delta > 120) {
+          console.debug(`[AudioDiag] Capture->WS chunk gap=${delta.toFixed(1)}ms`);
+        }
+      }
+      diagLastInSentAt = nowMs;
+
       if (liveWs && liveWs.readyState === WebSocket.OPEN && liveWsConnected) {
         liveWs.send(pcmArrayBuffer);
       } else if (liveWs && (liveWs.readyState === WebSocket.CONNECTING || !liveWsConnected)) {
-        if (pendingAudioSendQueue.length < 60) {
+        if (pendingAudioSendQueue.length < 80) {
           pendingAudioSendQueue.push(pcmArrayBuffer);
         }
       }
@@ -2058,11 +2400,25 @@
       const type = String(ev.type || '').toLowerCase();
 
       if (type === 'pong') return;
+      if (type === 'ping') {
+        sendLiveJson({ type: 'pong', ts: ev.ts || Date.now() });
+        return;
+      }
 
       if (type === 'status') {
+        if (ev.session_id) liveSessionId = String(ev.session_id);
         if (ev.status === 'connected') {
+          liveReconnectAttempt = 0;
           setConnectionOnline(true);
-          setResponseMeta(`Gemini 3.8 Live · ${ev.voice || 'Zephyr'} · ${ev.output_sample_rate || 24000}Hz`);
+          setResponseMeta(`${ev.model || 'Gemini 4 Live'} · ${ev.voice || 'Zephyr'} · ${ev.output_sample_rate || 24000}Hz`);
+        } else if (ev.status === 'superseded' || ev.status === 'idle_closed') {
+          liveManualClosing = true;
+          liveSessionDesired = false;
+          liveSessionId = '';
+          if (isRecording || isStartingRecording || isPressActive || isHandsFreeSession) {
+            cancelActiveRecording();
+          }
+          setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
         } else if (ev.status === 'reconnecting') {
           setUIState('reasoning', 'در حال اتصال مجدد به Gemini Live...', 'RECONNECTING');
         }
@@ -2072,16 +2428,17 @@
       if (type === 'interrupt') {
         stopAndFlushLivePlayback({ resetReplayBuffer: false });
         liveTurnComplete = true;
-        if (!isRecording && canUseVoiceController()) {
-          setUIState('listening', 'توقف پاسخ (Barge-in)... در حال شنیدن', 'INTERRUPTED');
+        if ((isRecording || isHandsFreeSession) && canUseVoiceController()) {
+          setUIState('listening', 'توقف پاسخ... در حال شنیدن', 'INTERRUPTED');
         }
         return;
       }
 
       if (type === 'input_transcription') {
+        clearSilenceReturnTimer();
         if (ev.text) {
           currentTurnInputParts.push(ev.text);
-          transcriptText.textContent = mergeTranscriptChunks(currentTurnInputParts);
+          scheduleTranscriptRender();
         }
         if (ev.finished) {
           currentTurnInputParts = [];
@@ -2090,6 +2447,7 @@
       }
 
       if (type === 'output_transcription') {
+        clearSilenceReturnTimer();
         if (liveTurnComplete) {
           liveTurnComplete = false;
           currentTurnOutputParts = [];
@@ -2098,19 +2456,21 @@
         }
         if (ev.text) {
           currentTurnOutputParts.push(ev.text);
-          setResponseMessage(mergeTranscriptChunks(currentTurnOutputParts), 'is-success');
+          scheduleResponseRender(mergeTranscriptChunks(currentTurnOutputParts), 'is-success');
         }
         return;
       }
 
       if (type === 'model_text') {
+        clearSilenceReturnTimer();
         if (ev.text && currentTurnOutputParts.length === 0) {
-          setResponseMessage(ev.text, 'is-success');
+          scheduleResponseRender(ev.text, 'is-success');
         }
         return;
       }
 
       if (type === 'tool_call') {
+        clearSilenceReturnTimer();
         const args = ev.args || {};
         const floorNum = normalizeFloorValue(args.floor);
         if (floorValue && floorNum) {
@@ -2123,7 +2483,7 @@
           actionValue.textContent = 'در حال اجرا...';
           actionValue.className = 'metric-value is-warning';
         }
-        setUIState('executing', 'در حال اجرای فرمان در Home Assistant...', 'EXECUTING');
+        setUIState('executing', 'در حال اجرای فرمان...', 'EXECUTING');
         return;
       }
 
@@ -2157,13 +2517,22 @@
 
       if (type === 'turn_complete') {
         liveTurnComplete = true;
+        diagLastOutRecvAt = 0;
         currentTurnInputParts = [];
-        if (activePlaybackSources.size === 0 && !isRecording && canUseVoiceController()) {
-          setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
-          if (lastAssistantPcmChunks.length > 0) {
-            showReplayButton('local-pcm');
+        if (playbackWorkletNode) {
+          playbackWorkletNode.port.postMessage({ type: 'turnComplete' });
+        }
+        if (!isAssistantSpeaking && canUseVoiceController()) {
+          if (isHandsFreeSession) {
+            setUIState('listening', 'در حال گوش دادن (صحبت کنید)...', 'HANDS-FREE');
+            scheduleSilenceAutoReturn();
+          } else if (!isRecording) {
+            setUIState('idle', 'آماده دریافت فرمان بعدی', 'IDLE');
+            if (lastAssistantPcmChunks.length > 0) {
+              showReplayButton('local-pcm');
+            }
+            scheduleLiveIdleClose();
           }
-          scheduleLiveIdleClose();
         }
         return;
       }
@@ -2171,27 +2540,84 @@
       if (type === 'error') {
         const detail = ev.detail || 'خطا در ارتباط با نشست صوتی Gemini Live.';
         const code = ev.error_code || 'LIVE_ERROR';
-        if (isRecording || isStartingRecording || isPressActive) {
+        const low = `${code} ${detail}`.toLowerCase();
+        const isQuota429 = code === 'GEMINI_QUOTA_EXCEEDED' || low.includes('429') || low.includes('quota') || low.includes('resource_exhausted');
+        if (isQuota429) {
+          const retrySec = Number(ev.retry_after_seconds) >= 60 ? Number(ev.retry_after_seconds) : 60;
+          liveQuotaCooldownUntil = Math.max(liveQuotaCooldownUntil, Date.now() + (retrySec * 1000));
+          liveSessionDesired = false;
+          liveManualClosing = true;
+          if (liveReconnectTimer) {
+            clearTimeout(liveReconnectTimer);
+            liveReconnectTimer = null;
+          }
+        }
+        if (isRecording || isStartingRecording || isPressActive || isHandsFreeSession) {
           cancelActiveRecording();
         }
         stopAndFlushLivePlayback({ resetReplayBuffer: false });
         setUIState('error', 'خطا در نشست صوتی', code);
         setResponseMessage(detail, 'is-error', { assertive: true });
         setResponseMeta(code, 'is-error');
+        if (wakeArmed && !isHandsFreeSession && !isQuota429) {
+          startWakeWordListener();
+        }
       }
     }
 
-    function ensureLiveWebSocket() {
+    function scheduleLiveReconnect() {
+      if (liveManualClosing || !liveSessionDesired || !canUseVoiceController()) return;
+      const quotaRemMs = liveQuotaCooldownUntil - Date.now();
+      if (quotaRemMs > 0) {
+        const remSec = Math.ceil(quotaRemMs / 1000);
+        liveSessionDesired = false;
+        setUIState('error', `توقف به دلیل 429 (${remSec} ثانیه صبر)`, 'GEMINI_QUOTA_EXCEEDED');
+        return;
+      }
+      if (liveReconnectAttempt >= MAX_CLIENT_RECONNECT_ATTEMPTS) {
+        setUIState('error', 'اتصال WebSocket قطع شد', 'WS_RECONNECT_EXHAUSTED');
+        if (isHandsFreeSession) {
+          void endHandsFreeToStandby();
+        }
+        return;
+      }
+      liveReconnectAttempt++;
+      liveReconnectCountTotal++;
+      const delayMs = Math.min(2000 * (2 ** (liveReconnectAttempt - 1)), 30000);
+      console.info(`[WS] Reconnecting attempt ${liveReconnectAttempt}/${MAX_CLIENT_RECONNECT_ATTEMPTS} in ${delayMs}ms (total=${liveReconnectCountTotal})`);
+      setUIState('reasoning', `تلاش مجدد اتصال (${liveReconnectAttempt}) در ${Math.round(delayMs / 1000)} ثانیه...`, 'RECONNECTING');
+      if (liveReconnectTimer) clearTimeout(liveReconnectTimer);
+      liveReconnectTimer = setTimeout(() => {
+        if (liveManualClosing || !liveSessionDesired || !canUseVoiceController()) return;
+        ensureLiveWebSocket({ resume: true }).catch(() => {
+          scheduleLiveReconnect();
+        });
+      }, delayMs);
+    }
+
+    function ensureLiveWebSocket({ resume = false } = {}) {
       if (!canUseVoiceController() || !authState.token) {
         return Promise.reject(new Error('UNAUTHENTICATED'));
       }
+      const quotaRemMs = liveQuotaCooldownUntil - Date.now();
+      if (quotaRemMs > 0) {
+        const remSec = Math.ceil(quotaRemMs / 1000);
+        const msg = `محدودیت سهمیه (429): لطفاً ${remSec} ثانیه دیگر دوباره تلاش کنید.`;
+        setUIState('error', msg, 'GEMINI_QUOTA_EXCEEDED');
+        return Promise.reject(new Error(msg));
+      }
       clearLiveIdleCloseTimer();
+      liveManualClosing = false;
+      liveSessionDesired = true;
 
       if (liveWs && liveWs.readyState === WebSocket.OPEN && liveWsConnected) {
         return Promise.resolve(liveWs);
       }
       if (liveWsConnectingPromise) {
         return liveWsConnectingPromise;
+      }
+      if (liveWs) {
+        closeLiveWebSocket({ manual: false });
       }
 
       liveWsConnectingPromise = new Promise((resolve, reject) => {
@@ -2211,30 +2637,43 @@
           }
         };
 
-        const ws = new WebSocket(buildLiveWsUrl());
+        const wsUrl = buildLiveWsUrl({ resume: resume || Boolean(liveSessionId) });
+        const protocols = authState.token ? [`bearer.${authState.token}`] : undefined;
+        const ws = protocols ? new WebSocket(wsUrl, protocols) : new WebSocket(wsUrl);
         ws.binaryType = 'arraybuffer';
         liveWs = ws;
         liveWsConnected = false;
+        liveLastTrafficAt = Date.now();
 
         const connectTimeout = setTimeout(() => {
           if (!settled) {
-            closeLiveWebSocket();
+            closeLiveWebSocket({ manual: false });
             finishReject(new Error('WS_CONNECT_TIMEOUT'));
           }
         }, 12000);
 
         ws.onopen = () => {
+          liveLastTrafficAt = Date.now();
           setConnectionOnline(true);
           if (livePingTimer) clearInterval(livePingTimer);
           livePingTimer = setInterval(() => {
+            if (Date.now() - liveLastTrafficAt > 32000) {
+              console.warn('[WS] Keepalive timeout (>32s); recycling WebSocket.');
+              try { ws.close(4000, 'keepalive_timeout'); } catch (_) {}
+              return;
+            }
             sendLiveJson({ type: 'ping' });
-          }, 20000);
+          }, 15000);
         };
 
         ws.onmessage = async (event) => {
+          liveLastTrafficAt = Date.now();
           if (typeof event.data === 'string') {
             try {
               const payload = JSON.parse(event.data);
+              if (payload && payload.type === 'status' && payload.session_id) {
+                liveSessionId = String(payload.session_id);
+              }
               if (payload && payload.type === 'status' && payload.status === 'connected' && !liveWsConnected) {
                 clearTimeout(connectTimeout);
                 liveWsConnected = true;
@@ -2278,7 +2717,12 @@
             finishReject(new Error('TOKEN_EXPIRED'));
             return;
           }
-          if (isRecording || isStartingRecording || isPressActive) {
+          if (ev && (ev.code === 1000 || ev.code === 1013)) {
+            liveSessionDesired = false;
+          }
+          if (!liveManualClosing && liveSessionDesired && (!ev || (ev.code !== 1000 && ev.code !== 1013)) && isRecording) {
+            scheduleLiveReconnect();
+          } else if (isRecording || isStartingRecording || isPressActive) {
             cancelActiveRecording();
             setUIState('error', 'اتصال WebSocket قطع شد', `WS_CLOSED_${ev ? ev.code : 0}`);
           }
@@ -2639,6 +3083,7 @@
       }
       if (userSessionBar) userSessionBar.hidden = true;
       if (micBtn) micBtn.disabled = true;
+      if (wakeToggleBtn) wakeToggleBtn.disabled = true;
       if (textCommandInput) textCommandInput.disabled = true;
       if (textCommandSendBtn) textCommandSendBtn.disabled = true;
 
@@ -2682,6 +3127,7 @@
         appShell.removeAttribute('aria-hidden');
       }
       if (micBtn) micBtn.disabled = false;
+      if (wakeToggleBtn) wakeToggleBtn.disabled = false;
       if (textCommandInput) textCommandInput.disabled = false;
       if (textCommandSendBtn) textCommandSendBtn.disabled = false;
       if (session.role === 'admin') {
@@ -2689,18 +3135,21 @@
       } else {
         stopAdminDashboard();
       }
+      void fetchFloorDevices();
+      void autoArmWakeWordIfEnabled();
       if (focusMic && micBtn) {
         requestAnimationFrame(() => micBtn.focus());
       }
     }
 
     function stopMicCaptureNodes() {
-      if (captureProcessorNode) {
+      if (captureWorkletNode) {
         try {
-          captureProcessorNode.onaudioprocess = null;
-          captureProcessorNode.disconnect();
+          captureWorkletNode.port.postMessage({ type: 'setActive', active: false });
+          captureWorkletNode.port.onmessage = null;
+          captureWorkletNode.disconnect();
         } catch (_) {}
-        captureProcessorNode = null;
+        captureWorkletNode = null;
       }
       if (captureSourceNode) {
         try {
@@ -2725,20 +3174,41 @@
     function cancelActiveRecording() {
       isPressActive = false;
       isStartingRecording = false;
+      isHandsFreeSession = false;
+      clearSilenceReturnTimer();
       setMicPressed(false);
       if (micHint) micHint.textContent = 'نگه دارید، صحبت کنید و سپس رها کنید';
       stopMicCaptureNodes();
       isRecording = false;
     }
 
-    function handleSessionExpired(errorCode = 'TOKEN_EXPIRED') {
-      clearStageTimers();
-      isProcessing = false;
+    function resetAudioAndSessionState() {
+      disarmWakeWordStandby();
       cancelActiveRecording();
       stopAndFlushLivePlayback({ resetReplayBuffer: true });
-      closeLiveWebSocket();
+      closeLiveWebSocket({ manual: true });
       clearAuthSession();
       resetDashboardToInitialCopy();
+    }
+
+    function teardownSharedAudioEngine() {
+      if (playbackWorkletNode) {
+        try {
+          playbackWorkletNode.port.onmessage = null;
+          playbackWorkletNode.disconnect();
+        } catch (_) {}
+        playbackWorkletNode = null;
+      }
+      if (sharedAudioCtx) {
+        try { void sharedAudioCtx.close(); } catch (_) {}
+        sharedAudioCtx = null;
+        workletsLoadedForCtx = null;
+        workletsLoadPromise = null;
+      }
+    }
+
+    function handleSessionExpired(errorCode = 'TOKEN_EXPIRED') {
+      resetAudioAndSessionState();
 
       const message = errorCode === 'TOKEN_EXPIRED'
         ? 'نشست کاربری شما منقضی شده است. لطفاً دوباره وارد شوید.'
@@ -2750,13 +3220,8 @@
       if (isLoggingOut) return;
       isLoggingOut = true;
       try {
-        clearStageTimers();
-        isProcessing = false;
-        cancelActiveRecording();
-        stopAndFlushLivePlayback({ resetReplayBuffer: true });
-        closeLiveWebSocket();
-        clearAuthSession();
-        resetDashboardToInitialCopy();
+        resetAudioAndSessionState();
+        teardownSharedAudioEngine();
         openLoginModal({ clearUsername: true });
       } finally {
         isLoggingOut = false;
@@ -2969,25 +3434,503 @@
       );
     }
 
-    function clearStageTimers() {
-      stageTimers.forEach(t => clearTimeout(t));
-      stageTimers = [];
+    function matchesHeyAvaWakeWord(rawTranscript) {
+      if (!rawTranscript) return false;
+      const norm = String(rawTranscript)
+        .replace(/\u064a/g, '\u06cc')
+        .replace(/\u0643/g, '\u06a9')
+        .replace(/\u200c/g, ' ')
+        .replace(/[.,!?؟:;،"'()[\]]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+      if (!norm) return false;
+      return /(?:^|\s)(?:هی\s+|های\s+|ای\s+|سلام\s+|بگو\s+)?(?:آوا|اوا|آبا|هاوا|آ\s*وا)(?:\s|$)/.test(norm) ||
+        /(?:^|\s)(?:hey\s+|hi\s+|ok\s+)?(?:ava|aava|eva)(?:\s|$)/.test(norm);
+    }
+
+    function updateWakeToggleUi() {
+      if (!wakeToggleBtn) return;
+      const span = wakeToggleBtn.querySelector('span');
+      if (wakeArmed) {
+        wakeToggleBtn.className = 'wake-btn is-armed';
+        if (span) span.textContent = isHandsFreeSession ? 'مکالمه خودکار فعال (توقف)' : 'گوش‌به‌زنگ «Hey AVA / هی آوا» فعال (توقف)';
+      } else {
+        wakeToggleBtn.className = 'wake-btn';
+        if (span) span.textContent = 'شروع گوش‌به‌زنگ «Hey AVA / هی آوا»';
+      }
+    }
+
+    function stopWorkletWakeFallback() {
+      wakeFallbackInSpeech = false;
+      wakeFallbackSilenceFrames = 0;
+      wakeFallbackBuffers = [];
+      if (wakeFallbackWorklet) {
+        try {
+          wakeFallbackWorklet.port.postMessage({ type: 'setActive', active: false });
+          wakeFallbackWorklet.port.onmessage = null;
+          wakeFallbackWorklet.disconnect();
+        } catch (_) {}
+        wakeFallbackWorklet = null;
+      }
+      if (wakeFallbackSource) {
+        try { wakeFallbackSource.disconnect(); } catch (_) {}
+        wakeFallbackSource = null;
+      }
+      if (wakeFallbackGain) {
+        try { wakeFallbackGain.disconnect(); } catch (_) {}
+        wakeFallbackGain = null;
+      }
+      if (wakeFallbackStream) {
+        try { wakeFallbackStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        wakeFallbackStream = null;
+      }
+    }
+
+    async function startWorkletWakeFallback() {
+      if (!wakeArmed || isHandsFreeSession || isRecording || isStartingRecording || !canUseVoiceController()) {
+        return;
+      }
+      if (wakeFallbackWorklet) return;
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        return;
+      }
+      try {
+        await ensureSharedAudioEngine();
+        if (!sharedAudioCtx || !sharedAudioCtx.audioWorklet || workletsLoadedForCtx !== sharedAudioCtx) {
+          return;
+        }
+        const stream = await navigator.mediaDevices.getUserMedia(AUDIO_CAPTURE_CONSTRAINTS);
+        if (!wakeArmed || isHandsFreeSession || isRecording || !canUseVoiceController()) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+        wakeFallbackStream = stream;
+        wakeFallbackSource = sharedAudioCtx.createMediaStreamSource(stream);
+        wakeFallbackWorklet = new AudioWorkletNode(sharedAudioCtx, 'pcm-capture-processor', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+          processorOptions: { targetSampleRate: LIVE_INPUT_SAMPLE_RATE, chunkSamples: 512 }
+        });
+        wakeFallbackGain = sharedAudioCtx.createGain();
+        wakeFallbackGain.gain.value = 0;
+
+        wakeFallbackWorklet.port.onmessage = async (ev) => {
+          if (!wakeArmed || isHandsFreeSession || isRecording || wakeFallbackVerifying || !canUseVoiceController()) return;
+          const msg = ev.data;
+          if (!msg || msg.type !== 'pcm' || !msg.pcm) return;
+          const rmsDb = typeof msg.rmsDb === 'number' ? msg.rmsDb : -90.0;
+          const startDb = Math.max(-36.0, Math.min(-20.0, wakeFallbackNoiseDb + 10.0));
+          const holdDb = startDb - 4.0;
+
+          if (!wakeFallbackInSpeech) {
+            const clamped = Math.min(rmsDb, wakeFallbackNoiseDb + 6.0);
+            wakeFallbackNoiseDb = (wakeFallbackNoiseDb * 0.94) + (clamped * 0.06);
+            if (rmsDb > startDb) {
+              wakeFallbackInSpeech = true;
+              wakeFallbackSilenceFrames = 0;
+              wakeFallbackBuffers = [new Uint8Array(msg.pcm)];
+            }
+            return;
+          }
+
+          wakeFallbackBuffers.push(new Uint8Array(msg.pcm));
+          if (rmsDb > holdDb) {
+            wakeFallbackSilenceFrames = 0;
+          } else {
+            wakeFallbackSilenceFrames++;
+          }
+
+          if (wakeFallbackSilenceFrames >= 10 || wakeFallbackBuffers.length >= 65) {
+            const frames = wakeFallbackBuffers;
+            wakeFallbackInSpeech = false;
+            wakeFallbackSilenceFrames = 0;
+            wakeFallbackBuffers = [];
+            if (frames.length < 7) return; // < 224ms
+            let totalLen = 0;
+            for (const f of frames) totalLen += f.byteLength;
+            const joined = new Uint8Array(totalLen);
+            let off = 0;
+            for (const f of frames) {
+              joined.set(f, off);
+              off += f.byteLength;
+            }
+            const b64 = uint8ToBase64(joined);
+            wakeFallbackVerifying = true;
+            try {
+              const { resp, data } = await apiFetchJson('/api/wake-verify', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pcm_base64: b64, sample_rate: LIVE_INPUT_SAMPLE_RATE })
+              });
+              if (resp.ok && data && data.detected && wakeArmed && !isHandsFreeSession && !sessionTransitionLock) {
+                stopWakeWordListener();
+                void startHandsFreeLiveSession();
+              }
+            } catch (_) {
+            } finally {
+              wakeFallbackVerifying = false;
+            }
+          }
+        };
+
+        wakeFallbackSource.connect(wakeFallbackWorklet);
+        wakeFallbackWorklet.connect(wakeFallbackGain);
+        wakeFallbackGain.connect(sharedAudioCtx.destination);
+        setUIState('idle', 'گوش‌به‌زنگ «Hey AVA / هی آوا»... (آماده)', 'WAKE STANDBY');
+        updateWakeToggleUi();
+      } catch (_) {
+        stopWorkletWakeFallback();
+      }
+    }
+
+    function stopWakeWordListener() {
+      if (wakeRestartTimer) {
+        clearTimeout(wakeRestartTimer);
+        wakeRestartTimer = null;
+      }
+      stopWorkletWakeFallback();
+      if (wakeRecognition) {
+        const rec = wakeRecognition;
+        wakeRecognition = null;
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        try { rec.abort(); } catch (_) {}
+      }
+    }
+
+    function startWakeWordListener() {
+      if (!wakeArmed || isHandsFreeSession || isRecording || isStartingRecording || !canUseVoiceController()) {
+        return;
+      }
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        void startWorkletWakeFallback();
+        return;
+      }
+      if (wakeRecognition) return;
+
+      try {
+        const rec = new SpeechRec();
+        rec.lang = 'fa-IR';
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.maxAlternatives = 5;
+
+        rec.onresult = (event) => {
+          if (!wakeArmed || isHandsFreeSession || sessionTransitionLock) return;
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const res = event.results[i];
+            for (let j = 0; j < res.length; j++) {
+              const txt = res[j]?.transcript || '';
+              if (matchesHeyAvaWakeWord(txt)) {
+                console.info('[WakeWord] Detected "Hey AVA / هی آوا" from:', txt);
+                stopWakeWordListener();
+                void startHandsFreeLiveSession();
+                return;
+              }
+            }
+          }
+        };
+
+        rec.onerror = (ev) => {
+          if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+            if (wakeRecognition === rec) wakeRecognition = null;
+            void startWorkletWakeFallback();
+            return;
+          }
+          if (ev?.error === 'network' || ev?.error === 'language-not-supported') {
+            if (wakeRecognition === rec) wakeRecognition = null;
+            void startWorkletWakeFallback();
+            return;
+          }
+          if (wakeRecognition === rec) {
+            wakeRecognition = null;
+          }
+          if (wakeArmed && !isHandsFreeSession && !isRecording) {
+            if (wakeRestartTimer) clearTimeout(wakeRestartTimer);
+            wakeRestartTimer = setTimeout(() => startWakeWordListener(), 450);
+          }
+        };
+
+        rec.onend = () => {
+          if (wakeRecognition === rec) {
+            wakeRecognition = null;
+          }
+          if (wakeArmed && !isHandsFreeSession && !isRecording && !wakeFallbackWorklet) {
+            if (wakeRestartTimer) clearTimeout(wakeRestartTimer);
+            wakeRestartTimer = setTimeout(() => startWakeWordListener(), 250);
+          }
+        };
+
+        wakeRecognition = rec;
+        rec.start();
+        setUIState('idle', 'گوش‌به‌زنگ «Hey AVA / هی آوا»... (آماده)', 'WAKE STANDBY');
+        updateWakeToggleUi();
+      } catch (err) {
+        wakeRecognition = null;
+        void startWorkletWakeFallback();
+      }
+    }
+
+    async function autoArmWakeWordIfEnabled() {
+      if (!canUseVoiceController()) return;
+      const pref = localStorage.getItem(WAKE_PREF_STORAGE_KEY);
+      if (pref === 'false') {
+        wakeArmed = false;
+        updateWakeToggleUi();
+        return;
+      }
+      wakeArmed = true;
+      updateWakeToggleUi();
+
+      const tryStart = async () => {
+        if (!wakeArmed || isHandsFreeSession || isRecording || !canUseVoiceController()) return;
+        try {
+          await ensureSharedAudioEngine();
+        } catch (_) {}
+        startWakeWordListener();
+      };
+
+      try {
+        if (navigator.permissions && navigator.permissions.query) {
+          const perm = await navigator.permissions.query({ name: 'microphone' });
+          if (perm.state === 'granted') {
+            await tryStart();
+            return;
+          }
+        }
+      } catch (_) {}
+
+      if (!wakeGestureHooked) {
+        wakeGestureHooked = true;
+        const onFirstGesture = () => {
+          window.removeEventListener('pointerdown', onFirstGesture);
+          window.removeEventListener('keydown', onFirstGesture);
+          if (wakeArmed && !wakeRecognition && !wakeFallbackWorklet && !isHandsFreeSession) {
+            void tryStart();
+          }
+        };
+        window.addEventListener('pointerdown', onFirstGesture, { once: true });
+        window.addEventListener('keydown', onFirstGesture, { once: true });
+      }
+      startWakeWordListener();
+    }
+
+    function disarmWakeWordStandby() {
+      wakeArmed = false;
+      localStorage.setItem(WAKE_PREF_STORAGE_KEY, 'false');
+      stopWakeWordListener();
+      updateWakeToggleUi();
+    }
+
+    async function endHandsFreeToStandby() {
+      if (sessionTransitionLock) return;
+      sessionTransitionLock = true;
+      try {
+        clearSilenceReturnTimer();
+        isHandsFreeSession = false;
+        isRecording = false;
+        stopMicCaptureNodes();
+        sendLiveJson({ type: 'audio_stream_end' });
+        stopAndFlushLivePlayback({ resetReplayBuffer: false });
+        closeLiveWebSocket({ manual: true });
+        if (wakeArmed && canUseVoiceController()) {
+          updateWakeToggleUi();
+          startWakeWordListener();
+        } else {
+          setUIState('idle', 'آماده دریافت فرمان صوتی', 'IDLE');
+        }
+      } finally {
+        sessionTransitionLock = false;
+      }
+    }
+
+    async function toggleWakeWordStandby() {
+      if (!canUseVoiceController()) return;
+      if (wakeArmed) {
+        disarmWakeWordStandby();
+        if (isHandsFreeSession) {
+          await endHandsFreeToStandby();
+        } else {
+          setUIState('idle', 'آماده دریافت فرمان صوتی', 'IDLE');
+        }
+        return;
+      }
+
+      if (sessionTransitionLock || isRecording || isStartingRecording || isHandsFreeSession) {
+        return;
+      }
+
+      try {
+        // One-time user gesture: unlock AudioContext & microphone permission
+        await ensureSharedAudioEngine();
+        const probeStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        });
+        probeStream.getTracks().forEach(t => t.stop());
+
+        wakeArmed = true;
+        localStorage.setItem(WAKE_PREF_STORAGE_KEY, 'true');
+        updateWakeToggleUi();
+        startWakeWordListener();
+      } catch (err) {
+        wakeArmed = false;
+        updateWakeToggleUi();
+        setUIState('error', 'مجوز میکروفون صادر نشد', 'MIC_ACCESS_ERROR');
+      }
+    }
+
+    async function startHandsFreeLiveSession() {
+      if (sessionTransitionLock || isRecording || isStartingRecording || isHandsFreeSession || !canUseVoiceController()) {
+        return;
+      }
+      sessionTransitionLock = true;
+      isStartingRecording = true;
+      clearLiveIdleCloseTimer();
+      clearSilenceReturnTimer();
+      stopWakeWordListener();
+
+      try {
+        await ensureSharedAudioEngine();
+        stopAndFlushLivePlayback({ resetReplayBuffer: false });
+        playWakeChime();
+
+        const wsPromise = ensureLiveWebSocket();
+        const stream = await navigator.mediaDevices.getUserMedia(AUDIO_CAPTURE_CONSTRAINTS);
+
+        await wsPromise;
+        if (!wakeArmed || !canUseVoiceController()) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
+
+        await _attachAudioWorkletCapture(stream);
+        isHandsFreeSession = true;
+        isRecording = true;
+        currentTurnInputParts = [];
+        currentTurnOutputParts = [];
+        transcriptText.textContent = 'در حال گوش دادن...';
+        updateWakeToggleUi();
+        setUIState('listening', 'بله، گوش می‌دهم... صحبت کنید', 'HANDS-FREE');
+        scheduleSilenceAutoReturn();
+      } catch (err) {
+        stopMicCaptureNodes();
+        isHandsFreeSession = false;
+        isRecording = false;
+        closeLiveWebSocket({ manual: true });
+        if (wakeArmed && canUseVoiceController()) {
+          startWakeWordListener();
+        }
+      } finally {
+        isStartingRecording = false;
+        sessionTransitionLock = false;
+      }
+    }
+
+    async function _attachAudioWorkletCapture(stream) {
+      await ensureSharedAudioEngine();
+      if (!sharedAudioCtx || !sharedAudioCtx.audioWorklet || workletsLoadedForCtx !== sharedAudioCtx) {
+        stream.getTracks().forEach(t => t.stop());
+        throw new Error('AudioWorklet unavailable');
+      }
+      stopMicCaptureNodes();
+
+      captureMediaStream = stream;
+      captureSourceNode = sharedAudioCtx.createMediaStreamSource(stream);
+      captureWorkletNode = new AudioWorkletNode(sharedAudioCtx, 'pcm-capture-processor', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        channelCount: 1,
+        processorOptions: {
+          targetSampleRate: LIVE_INPUT_SAMPLE_RATE,
+          chunkSamples: 512, // 32ms @ 16kHz
+        },
+      });
+      captureSilentGain = sharedAudioCtx.createGain();
+      captureSilentGain.gain.value = 0;
+
+      captureWorkletNode.port.onmessage = (ev) => {
+        if (!isRecording || !canUseVoiceController()) return;
+        const msg = ev.data;
+        if (!msg || msg.type !== 'pcm' || !msg.pcm) return;
+
+        const rmsDb = typeof msg.rmsDb === 'number' ? msg.rmsDb : -90.0;
+        if (isAssistantSpeaking) {
+          if (rmsDb > BARGE_IN_DB_THRESHOLD) {
+            loudSpeechFrames++;
+            if (loudSpeechFrames >= 3) {
+              loudSpeechFrames = 0;
+              stopAndFlushLivePlayback({ resetReplayBuffer: false });
+              clearSilenceReturnTimer();
+              sendLivePcmChunk(msg.pcm);
+            }
+          } else {
+            loudSpeechFrames = 0;
+            // Gate speaker echo below barge-in threshold so Gemini doesn't self-interrupt mid-word
+          }
+          return;
+        }
+
+        loudSpeechFrames = 0;
+        const speechThresholdDb = Math.max(VAD_SPEECH_DB_BASE, Math.min(-20.0, vadNoiseFloorDb + 10.0));
+        if (!vadWasSpeaking) {
+          const clampedDb = Math.min(rmsDb, vadNoiseFloorDb + 6.0);
+          vadNoiseFloorDb = (vadNoiseFloorDb * 0.94) + (clampedDb * 0.06);
+        }
+
+        if (rmsDb > speechThresholdDb && vadSpeakingFrames < VAD_MAX_SPEAKING_FRAMES) {
+          vadHangoverRemaining = VAD_HANGOVER_FRAMES;
+          vadWasSpeaking = true;
+          vadSpeakingFrames++;
+          if (isHandsFreeSession && liveTurnComplete) {
+            scheduleSilenceAutoReturn();
+          }
+          sendLivePcmChunk(msg.pcm);
+        } else if (vadHangoverRemaining > 0 && vadSpeakingFrames < VAD_MAX_SPEAKING_FRAMES) {
+          vadHangoverRemaining--;
+          vadSpeakingFrames++;
+          sendLivePcmChunk(msg.pcm);
+        } else if (vadWasSpeaking) {
+          vadWasSpeaking = false;
+          vadSpeakingFrames = 0;
+          vadHangoverRemaining = 0;
+          sendLiveJson({ type: 'audio_stream_end' });
+        }
+      };
+
+      captureSourceNode.connect(captureWorkletNode);
+      captureWorkletNode.connect(captureSilentGain);
+      captureSilentGain.connect(sharedAudioCtx.destination);
     }
 
     async function startRecording(e) {
       if (isEditableOrModalTarget(e?.target) || !canUseVoiceController()) return;
       if (e) e.preventDefault();
-      if (isProcessing || isRecording || isStartingRecording || (micBtn && micBtn.disabled)) return;
+      if (isRecording || isStartingRecording || sessionTransitionLock || (micBtn && micBtn.disabled)) return;
+
+      if (isHandsFreeSession) {
+        await endHandsFreeToStandby();
+      }
+      stopWakeWordListener();
 
       isPressActive = true;
       isStartingRecording = true;
       setMicPressed(true);
       clearLiveIdleCloseTimer();
+      clearSilenceReturnTimer();
 
       try {
         // Barge-in: immediately clear any active assistant playback when user activates mic
+        await ensureSharedAudioEngine();
         stopAndFlushLivePlayback({ resetReplayBuffer: false });
-        ensurePlaybackAudioContext();
 
         if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
           throw new Error('MediaDevices API unavailable');
@@ -2996,14 +3939,7 @@
         // Start connecting /ws/live in parallel with microphone initialization
         const wsPromise = ensureLiveWebSocket();
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            channelCount: 1,
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          }
-        });
+        const stream = await navigator.mediaDevices.getUserMedia(AUDIO_CAPTURE_CONSTRAINTS);
 
         if (!isPressActive || !canUseVoiceController()) {
           stream.getTracks().forEach(track => track.stop());
@@ -3020,48 +3956,11 @@
           return;
         }
 
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) {
-          stream.getTracks().forEach(track => track.stop());
-          throw new Error('Web Audio API unavailable');
-        }
-        if (!captureAudioCtx || captureAudioCtx.state === 'closed') {
-          try {
-            captureAudioCtx = new AudioCtx({ sampleRate: LIVE_INPUT_SAMPLE_RATE });
-          } catch (_) {
-            captureAudioCtx = new AudioCtx();
-          }
-        }
-        if (captureAudioCtx.state === 'suspended') {
-          await captureAudioCtx.resume();
-        }
-
-        captureMediaStream = stream;
-        captureSourceNode = captureAudioCtx.createMediaStreamSource(stream);
-        captureProcessorNode = captureAudioCtx.createScriptProcessor(2048, 1, 1);
-        captureSilentGain = captureAudioCtx.createGain();
-        captureSilentGain.gain.value = 0;
+        await _attachAudioWorkletCapture(stream);
 
         currentTurnInputParts = [];
         currentTurnOutputParts = [];
         transcriptText.textContent = 'در حال گوش دادن...';
-
-        captureProcessorNode.onaudioprocess = (audioEvent) => {
-          if (!isRecording || !canUseVoiceController()) return;
-          const inputData = audioEvent.inputBuffer.getChannelData(0);
-          const pcm16 = downsampleFloat32ToInt16Pcm(
-            inputData,
-            captureAudioCtx.sampleRate,
-            LIVE_INPUT_SAMPLE_RATE
-          );
-          if (pcm16.length > 0) {
-            sendLivePcmChunk(pcm16.buffer);
-          }
-        };
-
-        captureSourceNode.connect(captureProcessorNode);
-        captureProcessorNode.connect(captureSilentGain);
-        captureSilentGain.connect(captureAudioCtx.destination);
 
         isRecording = true;
         isStartingRecording = false;
@@ -3089,6 +3988,7 @@
 
     function stopRecording(e) {
       if (!isPressActive && !isRecording && !isStartingRecording) return;
+      if (isHandsFreeSession) return;
       if (e && !isEditableOrModalTarget(e.target)) e.preventDefault();
 
       isPressActive = false;
@@ -3109,8 +4009,9 @@
       if (!clean || !canUseVoiceController() || !authState.token) return;
 
       clearLiveIdleCloseTimer();
+      clearSilenceReturnTimer();
+      await ensureSharedAudioEngine();
       stopAndFlushLivePlayback({ resetReplayBuffer: false });
-      ensurePlaybackAudioContext();
 
       currentTurnInputParts = [];
       currentTurnOutputParts = [];
@@ -3487,22 +4388,20 @@
     }
 
     async function fetchAdminTelemetry() {
-      if (!authState.token || authState.role !== 'admin') return;
+      if (!authState.token || authState.role !== 'admin' || adminPollInFlight) return;
+      adminPollInFlight = true;
       try {
-        const resp = await fetch('/api/admin/system-stats', {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${authState.token}` },
-          cache: 'no-store'
-        });
+        const { resp, data } = await apiFetchJson('/api/admin/system-stats', { method: 'GET' });
         if (!resp.ok) return;
-        const data = await resp.json();
         renderTopology(data.topology);
         renderHardwareTelemetry(data.hardware);
         if (telemetryTimestamp && data.timestamp) {
           const dt = new Date(data.timestamp * 1000);
           telemetryTimestamp.textContent = dt.toLocaleTimeString('en-GB');
         }
-      } catch (_) {}
+      } catch (_) {} finally {
+        adminPollInFlight = false;
+      }
     }
 
     function renderAdminUsers(users) {
@@ -3602,6 +4501,10 @@
           ev.preventDefault();
           const val = inputEl.value.trim();
           if (!val) return;
+          if (editMode === 'password' && inputEl.value.length < 6) {
+            showAdminUserFeedback('رمز عبور باید حداقل ۶ کاراکتر باشد.', true);
+            return;
+          }
           try {
             const endpoint = editMode === 'email'
               ? `/api/admin/users/${encodeURIComponent(user.username)}/email`
@@ -3610,16 +4513,11 @@
               ? { email: val }
               : { new_password: inputEl.value };
 
-            const resp = await fetch(endpoint, {
+            const { resp, data: resData } = await apiFetchJson(endpoint, {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${authState.token}`
-              },
-              body: JSON.stringify(bodyPayload),
-              cache: 'no-store'
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(bodyPayload)
             });
-            const resData = await resp.json();
             if (!resp.ok) {
               showAdminUserFeedback(resData.detail || 'عملیات ناموفق بود.', true);
               return;
@@ -3639,13 +4537,8 @@
     async function fetchAdminUsers() {
       if (!authState.token || authState.role !== 'admin') return;
       try {
-        const resp = await fetch('/api/admin/users', {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${authState.token}` },
-          cache: 'no-store'
-        });
+        const { resp, data } = await apiFetchJson('/api/admin/users', { method: 'GET' });
         if (!resp.ok) return;
-        const data = await resp.json();
         renderAdminUsers(data.users || []);
       } catch (_) {}
     }
@@ -3657,7 +4550,7 @@
       void fetchAdminUsers();
       if (adminPollTimer) clearInterval(adminPollTimer);
       adminPollTimer = setInterval(() => {
-        if (authState.role === 'admin' && isAuthenticated() && !isAuthModalOpen()) {
+        if (!document.hidden && authState.role === 'admin' && isAuthenticated() && !isAuthModalOpen()) {
           void fetchAdminTelemetry();
         }
       }, 5000);
@@ -3672,6 +4565,97 @@
       if (adminUserFeedback) adminUserFeedback.hidden = true;
     }
 
+    async function fetchFloorDevices() {
+      if (!authState.token || !floorDevicesGrid || !floorDevicesStatus) return;
+      floorDevicesStatus.textContent = 'در حال دریافت تجهیزات طبقه...';
+      floorDevicesStatus.style.color = 'var(--text-muted)';
+      try {
+        const { resp, data } = await apiFetchJson('/api/devices', { method: 'GET' });
+        if (!resp.ok || !data.ok) {
+          floorDevicesGrid.replaceChildren();
+          floorDevicesStatus.textContent = data.detail || `خطا در ارتباط با Home Assistant (کد ${resp.status})`;
+          floorDevicesStatus.style.color = 'var(--text-error-soft)';
+          return;
+        }
+        const devices = Array.isArray(data.devices) ? data.devices : [];
+        if (floorDevicesTitle && data.floor) {
+          floorDevicesTitle.textContent = `تجهیزات مجاز طبقه ${toPersianDigits(data.floor)}`;
+        }
+        floorDevicesGrid.replaceChildren();
+        if (devices.length === 0) {
+          floorDevicesStatus.textContent = 'تجهیزی برای این طبقه یافت نشد.';
+          return;
+        }
+        floorDevicesStatus.textContent = `${toPersianDigits(devices.length)} تجهیز ثبت‌شده در این طبقه:`;
+        devices.forEach((dev) => {
+          const card = document.createElement('div');
+          const st = String(dev.state || '').toLowerCase();
+          const isOn = st === 'on' || st === 'open';
+          card.className = isOn ? 'floor-device-item is-on' : 'floor-device-item';
+
+          const info = document.createElement('div');
+          info.className = 'floor-device-info';
+          const nameEl = document.createElement('div');
+          nameEl.className = 'floor-device-name';
+          nameEl.textContent = dev.friendly_name || dev.entity_id;
+          const metaEl = document.createElement('div');
+          metaEl.className = 'floor-device-meta';
+          metaEl.textContent = `${dev.entity_id} · ${dev.state_display || dev.state}`;
+          info.append(nameEl, metaEl);
+          card.appendChild(info);
+
+          const domain = String(dev.domain || '').toLowerCase();
+          if (dev.controllable && ['light', 'switch', 'fan', 'input_boolean', 'cover', 'scene', 'script', 'climate'].includes(domain)) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = isOn ? 'floor-device-btn is-on' : 'floor-device-btn';
+            btn.textContent = domain === 'scene' || domain === 'script' ? 'اجرا' : (isOn ? 'خاموش' : 'روشن');
+            btn.addEventListener('click', async () => {
+              btn.disabled = true;
+              const service = domain === 'cover'
+                ? (isOn ? 'close_cover' : 'open_cover')
+                : ((domain === 'scene' || domain === 'script') ? 'turn_on' : (isOn ? 'turn_off' : 'turn_on'));
+              try {
+                const { resp: ctrlResp, data: ctrlData } = await apiFetchJson('/api/devices/control', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    floor: dev.floor,
+                    domain,
+                    service,
+                    entity_id: dev.entity_id,
+                    service_data: {}
+                  })
+                });
+                if (!ctrlResp.ok || !ctrlData.ok) {
+                  floorDevicesStatus.textContent = ctrlData.detail || `خطا در کنترل تجهیز (کد ${ctrlResp.status})`;
+                  floorDevicesStatus.style.color = 'var(--text-error-soft)';
+                } else {
+                  await fetchFloorDevices();
+                }
+              } catch (_) {
+                floorDevicesStatus.textContent = 'خطا در برقراری ارتباط با سرور برای کنترل تجهیز.';
+                floorDevicesStatus.style.color = 'var(--text-error-soft)';
+              } finally {
+                btn.disabled = false;
+              }
+            });
+            card.appendChild(btn);
+          }
+          floorDevicesGrid.appendChild(card);
+        });
+      } catch (_) {
+        floorDevicesStatus.textContent = 'خطا در دریافت لیست تجهیزات طبقه.';
+        floorDevicesStatus.style.color = 'var(--text-error-soft)';
+      }
+    }
+
+    if (refreshFloorDevicesBtn) {
+      refreshFloorDevicesBtn.addEventListener('click', () => {
+        void fetchFloorDevices();
+      });
+    }
+
     if (adminRefreshBtn) {
       adminRefreshBtn.addEventListener('click', () => {
         void fetchAdminTelemetry();
@@ -3681,7 +4665,13 @@
 
     if (replayBtn) {
       replayBtn.addEventListener('click', () => {
-        replayLastAssistantPcm();
+        void replayLastAssistantPcm();
+      });
+    }
+
+    if (wakeToggleBtn) {
+      wakeToggleBtn.addEventListener('click', () => {
+        void toggleWakeWordStandby();
       });
     }
 
@@ -3732,7 +4722,13 @@
     });
 
     micBtn.addEventListener('contextmenu', e => e.preventDefault());
-    window.addEventListener('pagehide', () => revokeCurrentAudioObjectUrl());
+    window.addEventListener('pagehide', () => {
+      stopAdminDashboard();
+      disarmWakeWordStandby();
+      cancelActiveRecording();
+      closeLiveWebSocket({ manual: true });
+      teardownSharedAudioEngine();
+    });
 
     async function verifyStoredSession(restored) {
       isVerifyingSession = true;
@@ -3820,6 +4816,7 @@
       if (userSessionBar) userSessionBar.hidden = true;
       if (loginModal) loginModal.hidden = true;
       if (micBtn) micBtn.disabled = true;
+      if (wakeToggleBtn) wakeToggleBtn.disabled = true;
       void verifyStoredSession(restored);
     })();
   </script>

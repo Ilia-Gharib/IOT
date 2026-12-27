@@ -56,12 +56,12 @@ if ($configContent -match 'serverAddr\s*=\s*"([^"]+)"') {
 
 # Stop old running instance if registered
 if (Test-Path $pidFile) {
-    $oldPid = Get-Content $pidFile -ErrorAction SilentlyContinue
-    if ($oldPid) {
-        $existingProc = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+    $oldPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($oldPid -and $oldPid.Trim() -match '^\d+$') {
+        $existingProc = Get-Process -Id ([int]$oldPid.Trim()) -ErrorAction SilentlyContinue
         if ($existingProc -and $existingProc.ProcessName -like "*frpc*") {
             Write-Host "[*] Stopping previous frpc process (PID: $oldPid)..." -ForegroundColor Yellow
-            Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
+            Stop-Process -Id ([int]$oldPid.Trim()) -Force -ErrorAction SilentlyContinue
         }
     }
 }

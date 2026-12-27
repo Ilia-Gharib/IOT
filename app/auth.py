@@ -235,9 +235,12 @@ class _OTPEntry:
 # ---------------------------------------------------------------------------
 _db_lock = threading.RLock()
 _users_file_lock = threading.RLock()
+_initialized_db_path: Optional[Path] = None
 _cached_users_mtime_ns: Optional[int] = None
 _cached_users_path: Optional[Path] = None
 _cached_users_by_name: Dict[str, UserRecord] = {}
+_cached_users_by_name_lower: Dict[str, UserRecord] = {}
+_cached_users_by_email_lower: Dict[str, UserRecord] = {}
 
 _login_rate_lock = threading.Lock()
 _login_failures_by_ip: "OrderedDict[str, deque[float]]" = OrderedDict()
@@ -534,7 +537,13 @@ def get_db_connection() -> sqlite3.Connection:
 
 def init_db() -> None:
     """Initializes SQLite tables (floors, users) and performs automatic migration from users.json."""
+    global _initialized_db_path
+    resolved_db = DB_PATH.resolve()
+    if _initialized_db_path == resolved_db and DB_PATH.exists():
+        return
     with _db_lock:
+        if _initialized_db_path == resolved_db and DB_PATH.exists():
+            return
         conn = get_db_connection()
         try:
             with conn:
@@ -594,6 +603,7 @@ def init_db() -> None:
                     migrated = _migrate_from_users_json(conn)
                     if not migrated:
                         _seed_default_sqlite_users(conn)
+            _initialized_db_path = resolved_db
         finally:
             conn.close()
 
@@ -632,7 +642,7 @@ def _migrate_from_users_json(conn: sqlite3.Connection) -> bool:
                 except (ValueError, TypeError):
                     floor_num = 1
 
-            if floor_num not in (1, 2, 3, 4):
+            if floor_num < 1 or floor_num > 100:
                 floor_num = 1
 
             raw_email = str(entry.get("email") or "").strip()
@@ -790,13 +800,14 @@ def list_voice_transcripts(
             conn.close()
 
 
-def get_all_floors() -> List[Dict[str, Any]]:
-    """Returns all 4 registered floors with their metadata and invite codes."""
+def get_all_floors(*, include_invite_codes: bool = False) -> List[Dict[str, Any]]:
+    """Returns registered floors. Invite codes are omitted for public responses."""
     init_db()
     with _db_lock:
         conn = get_db_connection()
         try:
-            cur = conn.execute("SELECT floor_number, name, invite_code FROM floors ORDER BY floor_number ASC")
+            cols = "floor_number, name, invite_code" if include_invite_codes else "floor_number, name"
+            cur = conn.execute(f"SELECT {cols} FROM floors ORDER BY floor_number ASC")
             return [dict(row) for row in cur.fetchall()]
         finally:
             conn.close()
@@ -940,16 +951,23 @@ def register_resident(
 def get_user_registry(force_reload: bool = False) -> Dict[str, UserRecord]:
     """Loads users from SQLite with mtime-based caching."""
     global _cached_users_mtime_ns, _cached_users_path, _cached_users_by_name
+    global _cached_users_by_name_lower, _cached_users_by_email_lower
 
     with _db_lock:
         init_db()
+        resolved_db = DB_PATH.resolve()
         try:
             stat = DB_PATH.stat()
             mtime = stat.st_mtime_ns
         except OSError:
             mtime = 0
 
-        if not force_reload and _cached_users_mtime_ns == mtime and _cached_users_by_name:
+        if (
+            not force_reload
+            and _cached_users_path == resolved_db
+            and _cached_users_mtime_ns == mtime
+            and _cached_users_by_name
+        ):
             return _cached_users_by_name
 
         conn = get_db_connection()
@@ -961,6 +979,8 @@ def get_user_registry(force_reload: bool = False) -> Dict[str, UserRecord]:
                 """
             )
             registry: Dict[str, UserRecord] = {}
+            by_name_lower: Dict[str, UserRecord] = {}
+            by_email_lower: Dict[str, UserRecord] = {}
             for row in cur.fetchall():
                 role_val: Literal["resident", "admin"] = "admin" if row["role"] == "admin" else "resident"
                 if role_val == "admin":
@@ -986,9 +1006,15 @@ def get_user_registry(force_reload: bool = False) -> Dict[str, UserRecord]:
                     active=bool(row["active"]),
                 )
                 registry[rec.username] = rec
+                by_name_lower[rec.username.lower()] = rec
+                if rec.email:
+                    by_email_lower[rec.email.lower()] = rec
 
+            _cached_users_path = resolved_db
             _cached_users_mtime_ns = mtime
             _cached_users_by_name = registry
+            _cached_users_by_name_lower = by_name_lower
+            _cached_users_by_email_lower = by_email_lower
             return registry
         finally:
             conn.close()
@@ -1018,22 +1044,16 @@ def get_user_by_username(username: str) -> Optional[UserRecord]:
     clean = username.strip().lower()
     if not clean:
         return None
-    registry = get_user_registry()
-    for rec in registry.values():
-        if rec.username.lower() == clean:
-            return rec
-    return None
+    get_user_registry()
+    return _cached_users_by_name_lower.get(clean)
 
 
 def get_user_by_email(email: str) -> Optional[UserRecord]:
     clean = email.strip().lower()
     if not clean:
         return None
-    registry = get_user_registry()
-    for rec in registry.values():
-        if rec.email.lower() == clean or rec.username.lower() == clean:
-            return rec
-    return None
+    get_user_registry()
+    return _cached_users_by_email_lower.get(clean) or _cached_users_by_name_lower.get(clean)
 
 
 def update_user_password(username: str, new_password: str) -> UserRecord:
@@ -1171,13 +1191,13 @@ def request_password_reset_otp(email: str) -> Dict[str, Any]:
     email_norm = email_clean.lower()
     user_rec = get_user_by_email(email_norm)
     if user_rec is None or not user_rec.active:
-        raise GatewayAuthError(
-            status_code=404,
-            detail="حساب کاربری فعالی با این ایمیل یافت نشد.",
-            error_code="EMAIL_NOT_FOUND",
-            stage="auth",
-            headers=NO_STORE_HEADERS,
-        )
+        # Generic response prevents email/username enumeration
+        return {
+            "ok": True,
+            "delivery": "smtp",
+            "expires_in_seconds": OTP_TTL_SECONDS,
+            "message": "در صورت وجود حساب فعال با این مشخصات، کد تایید ۶ رقمی ارسال خواهد شد.",
+        }
 
     otp_code = f"{secrets.randbelow(1000000):06d}"
     otp_hash = _hash_otp(email_norm, otp_code)
@@ -1204,6 +1224,15 @@ def request_password_reset_otp(email: str) -> Dict[str, Any]:
             raise RuntimeError("SMTP_HOST not configured")
         logger.info(f"Sent password reset OTP via SMTP to '{sanitize_for_log(user_rec.email, 100)}'.")
     except Exception as smtp_exc:
+        if is_production_env():
+            logger.error(f"SMTP delivery failed in production ({smtp_exc}); refusing terminal OTP fallback.")
+            raise GatewayAuthError(
+                status_code=503,
+                detail="ارسال ایمیل بازیابی در حال حاضر ممکن نیست. با مدیر سیستم تماس بگیرید.",
+                error_code="SMTP_UNAVAILABLE",
+                stage="auth",
+                headers=NO_STORE_HEADERS,
+            ) from smtp_exc
         delivery = "terminal"
         logger.warning(
             f"SMTP delivery unavailable/failed ({smtp_exc}); falling back to terminal OTP output."
@@ -1424,7 +1453,7 @@ def create_access_token(user_record: UserRecord, ttl_seconds: Optional[int] = No
     return f"{header_b64}.{payload_b64}.{_b64url_encode(sig)}", ttl
 
 
-def verify_access_token(token: str) -> AuthUser:
+def verify_access_token(token: str, *, allow_expired_grace_seconds: int = 0) -> AuthUser:
     unauthorized = lambda: GatewayAuthError(
         status_code=401,
         detail="احراز هویت نامعتبر است یا توکن دسترسی ارسال نشده است.",
@@ -1478,12 +1507,13 @@ def verify_access_token(token: str) -> AuthUser:
     if iat > now + 30:
         raise unauthorized()
     if now >= exp:
-        raise GatewayAuthError(
-            status_code=401,
-            detail="نشست کاربری منقضی شده است. لطفاً دوباره وارد شوید.",
-            error_code="TOKEN_EXPIRED",
-            headers=NO_STORE_HEADERS,
-        )
+        if allow_expired_grace_seconds <= 0 or (now - int(exp)) > allow_expired_grace_seconds:
+            raise GatewayAuthError(
+                status_code=401,
+                detail="نشست کاربری منقضی شده است. لطفاً دوباره وارد شوید.",
+                error_code="TOKEN_EXPIRED",
+                headers=NO_STORE_HEADERS,
+            )
     if exp <= iat:
         raise unauthorized()
 
@@ -1537,7 +1567,7 @@ def verify_access_token(token: str) -> AuthUser:
     )
 
 
-def authenticate_bearer_header(auth_header: str) -> AuthUser:
+def authenticate_bearer_header(auth_header: str, *, allow_expired_grace_seconds: int = 0) -> AuthUser:
     scheme, _, raw_token = auth_header.partition(" ")
     token = raw_token.strip()
     if scheme.lower() != "bearer" or not token:
@@ -1566,7 +1596,23 @@ def authenticate_bearer_header(auth_header: str) -> AuthUser:
             phone="",
         )
 
-    return verify_access_token(token)
+    return verify_access_token(token, allow_expired_grace_seconds=allow_expired_grace_seconds)
+
+
+def refresh_access_token(token: str, *, max_expired_grace_seconds: int = 30 * 86400) -> Tuple[UserRecord, str, int]:
+    """Refreshes a validly signed JWT (including recently expired tokens within grace) for an active user."""
+    auth_user = verify_access_token(token, allow_expired_grace_seconds=max_expired_grace_seconds)
+    registry = get_user_registry()
+    user_record = registry.get(auth_user.username)
+    if user_record is None or not user_record.active:
+        raise GatewayAuthError(
+            status_code=401,
+            detail="حساب کاربری غیرفعال یا یافت نشد.",
+            error_code="UNAUTHORIZED",
+            headers=NO_STORE_HEADERS,
+        )
+    new_token, expires_in = create_access_token(user_record)
+    return user_record, new_token, expires_in
 
 
 def check_bearer_auth(request: Request) -> Optional[JSONResponse]:

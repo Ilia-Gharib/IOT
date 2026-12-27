@@ -3,6 +3,7 @@ class AuthUser {
   final String email;
   final String role;
   final int floor;
+  final String houseId;
   final List<int> allowedFloors;
   final String token;
   final int expiresIn;
@@ -12,10 +13,13 @@ class AuthUser {
     required this.email,
     required this.role,
     required this.floor,
+    String? houseId,
     required this.allowedFloors,
     required this.token,
     required this.expiresIn,
-  });
+  }) : houseId = (houseId != null && houseId.trim().isNotEmpty)
+            ? houseId.trim().toLowerCase()
+            : 'floor$floor';
 
   factory AuthUser.fromJson(Map<String, dynamic> json) {
     final floorVal = json['floor'];
@@ -38,12 +42,14 @@ class AuthUser {
         json['full_name'] as String? ??
         json['name'] as String? ??
         '';
+    final rawHouseId = (json['house_id'] ?? '').toString().trim().toLowerCase();
 
     return AuthUser(
       username: usernameVal,
       email: json['email'] as String? ?? '',
       role: json['role'] as String? ?? 'resident',
       floor: parsedFloor,
+      houseId: rawHouseId.isNotEmpty ? rawHouseId : 'floor$parsedFloor',
       allowedFloors: parsedAllowedFloors.isNotEmpty ? parsedAllowedFloors : [parsedFloor],
       token: rawToken.toString(),
       expiresIn: json['expires_in'] is int
@@ -58,6 +64,7 @@ class AuthUser {
       'email': email,
       'role': role,
       'floor': floor,
+      'house_id': houseId,
       'allowed_floors': allowedFloors,
       'token': token,
       'expires_in': expiresIn,

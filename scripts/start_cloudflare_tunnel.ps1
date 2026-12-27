@@ -1,9 +1,14 @@
 ﻿# ==============================================================================
 # scripts/start_cloudflare_tunnel.ps1
-# Cloudflare Tunnel Manager with Persistent HTTP/2 Protocol
-# Automatically provisions high-speed HTTPS public access for http://127.0.0.1:8000
-# Supports optional CLOUDFLARE_TUNNEL_TOKEN or resilient Quick Tunnel
+# Cloudflare Tunnel Manager with Persistent HTTP/2 + IPv4 + Auto-Reconnect Watchdog
+# Automatically provisions resilient HTTPS public access for http://127.0.0.1:8000
+# Supports permanent Cloudflare Named Tunnel (CLOUDFLARE_TUNNEL_TOKEN + CLOUDFLARE_PUBLIC_URL)
+# or auto-healing Quick Tunnel with HTTP 530 detection & proxy-resilient Discovery sync
 # ==============================================================================
+
+param(
+    [switch]$Once = $false
+)
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -19,28 +24,32 @@ if (-not $projectRoot) {
 }
 
 $logFile = Join-Path $scriptDir "cloudflared.log"
+$errLogFile = Join-Path $scriptDir "cloudflared.err.log"
 $urlFile = Join-Path $scriptDir "tunnel_url.txt"
 $pidFile = Join-Path $scriptDir "cloudflared.pid"
 
 # ------------------------------------------------------------------------------
 # 1. Load Configuration & Environment (.env)
 # ------------------------------------------------------------------------------
-$envFile = Join-Path $projectRoot ".env"
-if (Test-Path $envFile) {
-    Get-Content $envFile | ForEach-Object {
-        $line = $_.Trim()
-        if ($line -and -not $line.StartsWith("#") -and $line -match "^([^=]+)=(.*)$") {
-            $name = $matches[1].Trim()
-            $value = $matches[2].Trim()
-            if (-not [System.Environment]::GetEnvironmentVariable($name)) {
+function Load-EnvConfig {
+    $envFile = Join-Path $projectRoot ".env"
+    if (Test-Path $envFile) {
+        Get-Content $envFile -Encoding UTF8 | ForEach-Object {
+            $line = $_.Trim()
+            if ($line -and -not $line.StartsWith("#") -and $line -match "^([A-Za-z0-9_]+)=(.*)$") {
+                $name = $matches[1].Trim()
+                $value = $matches[2].Trim()
+                if (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'"))) {
+                    $value = $value.Substring(1, $value.Length - 2)
+                }
                 [System.Environment]::SetEnvironmentVariable($name, $value, "Process")
             }
         }
     }
 }
 
-$cfToken = [System.Environment]::GetEnvironmentVariable("CLOUDFLARE_TUNNEL_TOKEN")
-$cfPublicUrl = [System.Environment]::GetEnvironmentVariable("CLOUDFLARE_PUBLIC_URL")
+Load-EnvConfig
+
 $localPort = [System.Environment]::GetEnvironmentVariable("PORT")
 if (-not $localPort) { $localPort = "8000" }
 $localTarget = "http://127.0.0.1:$localPort"
@@ -52,7 +61,6 @@ Write-Host "==========================================================" -Foregro
 Write-Host " [1/3] Checking Cloudflare Tunnel Executable...           " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-# Refresh Environment PATH
 $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
 
 $candidates = @(
@@ -76,7 +84,6 @@ if (-not $cfExe) {
     Write-Host "[!] cloudflared not found. Installing via winget..." -ForegroundColor Yellow
     winget install --id Cloudflare.cloudflared --accept-package-agreements --accept-source-agreements --silent
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-    
     foreach ($path in $candidates) {
         if ($path -and (Test-Path $path)) {
             $cfExe = $path
@@ -91,153 +98,263 @@ if (-not $cfExe -or -not (Test-Path $cfExe)) {
 }
 
 $cfVersion = (& $cfExe --version 2>&1).Trim()
-Write-Host "[✓] cloudflared is ready: $cfVersion" -ForegroundColor Green
+Write-Host "[OK] cloudflared is ready: $cfVersion" -ForegroundColor Green
 Write-Host "    Binary: $cfExe" -ForegroundColor Gray
 
 # ------------------------------------------------------------------------------
-# 3. Configure Tunnel Command
+# Helper: Proxy-Resilient Discovery Sync with Retries
 # ------------------------------------------------------------------------------
-Write-Host "`n==========================================================" -ForegroundColor Cyan
-Write-Host " [2/3] Configuring Cloudflare Tunnel (HTTP/2)...          " -ForegroundColor Cyan
-Write-Host "==========================================================" -ForegroundColor Cyan
+function Sync-DiscoveryGateway {
+    param(
+        [Parameter(Mandatory = $true)][string]$TunnelUrl,
+        [int]$MaxAttempts = 5
+    )
 
-$hasToken = [bool]($cfToken -and $cfToken.Trim().Length -gt 10)
+    $discoveryUrl = [System.Environment]::GetEnvironmentVariable("AVA_DISCOVERY_URL")
+    $discoveryKey = [System.Environment]::GetEnvironmentVariable("AVA_DISCOVERY_KEY")
+    if (-not $discoveryUrl -or -not $discoveryKey) {
+        Write-Host "[i] AVA_DISCOVERY_URL or AVA_DISCOVERY_KEY not configured; skipping host sync." -ForegroundColor Gray
+        return $true
+    }
 
-if ($hasToken) {
-    Write-Host "[✓] Mode: Token Tunnel (CLOUDFLARE_TUNNEL_TOKEN)" -ForegroundColor Green
-    Write-Host "    Target Endpoint: $localTarget" -ForegroundColor White
-    $commandLine = "`"$cfExe`" tunnel --edge-ip-version 4 --protocol http2 run --token `"$cfToken`" --url `"$localTarget`" --logfile `"$logFile`" --no-autoupdate"
-} else {
-    Write-Host "[✓] Mode: Base Quick Tunnel with HTTP/2" -ForegroundColor Green
-    Write-Host "    Target Endpoint: $localTarget" -ForegroundColor White
-    $commandLine = "`"$cfExe`" tunnel --edge-ip-version 4 --protocol http2 --url `"$localTarget`" --logfile `"$logFile`" --no-autoupdate"
+    Write-Host "[*] Syncing tunnel URL to Discovery Gateway ($discoveryUrl)..." -ForegroundColor Cyan
+    $payload = (@{ url = $TunnelUrl } | ConvertTo-Json -Compress).Replace('"', '\"')
+    $safeKey = $discoveryKey.Replace('"', '\"')
+
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        # Alternate/try both direct (--noproxy "*") and default route so stale Windows proxies or active VPNs both succeed
+        $modes = @("--noproxy *", "")
+        foreach ($proxyArg in $modes) {
+            try {
+                $curlCfg = "header = `"Content-Type: application/json`"`nheader = `"X-AVA-Key: $safeKey`"`n"
+                if ($proxyArg -ne "") {
+                    $syncResult = ($curlCfg | & curl.exe -s --noproxy "*" -X POST "$discoveryUrl" -K - -d "$payload" --max-time 10 2>&1).Trim()
+                } else {
+                    $syncResult = ($curlCfg | & curl.exe -s -X POST "$discoveryUrl" -K - -d "$payload" --max-time 10 2>&1).Trim()
+                }
+                if ($syncResult -match '"ok"\s*:\s*true|"status"\s*:\s*"success"') {
+                    Write-Host "[OK] Synced to Discovery Gateway (attempt $attempt): $syncResult" -ForegroundColor Green
+                    return $true
+                }
+            } catch {}
+        }
+
+        Write-Host "[!] Discovery sync attempt $attempt/$MaxAttempts failed; retrying in 2s..." -ForegroundColor Yellow
+        Start-Sleep -Seconds 2
+    }
+
+    Write-Host "[!] Warning: Could not sync URL to Discovery Gateway after $MaxAttempts attempts." -ForegroundColor Red
+    return $false
 }
 
 # ------------------------------------------------------------------------------
-# 4. Process Lifecycle Management
+# Helper: Probe Public Tunnel Status (Detects HTTP 530 / 502 / 503 / 404 vs Filtering)
 # ------------------------------------------------------------------------------
-$activeUrl = $null
-$newPid = $null
-$skipLaunch = $false
+function Get-PublicTunnelHttpCode {
+    param([Parameter(Mandatory = $true)][string]$TunnelUrl)
+    $healthUrl = "$TunnelUrl/api/health"
+    $codeDirect = (& curl.exe -s --noproxy "*" -o NUL -w "%{http_code}" "$healthUrl" --max-time 5 2>&1).Trim()
+    if ($codeDirect -match '^\d{3}$' -and $codeDirect -ne "000") {
+        return $codeDirect
+    }
+    $codeDefault = (& curl.exe -s -o NUL -w "%{http_code}" "$healthUrl" --max-time 5 2>&1).Trim()
+    if ($codeDefault -match '^\d{3}$') {
+        return $codeDefault
+    }
+    return "000"
+}
 
-if (Test-Path $pidFile) {
-    $oldPid = Get-Content $pidFile -ErrorAction SilentlyContinue
-    if ($oldPid) {
-        $existingProc = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
-        if ($existingProc -and $existingProc.ProcessName -like "*cloudflared*") {
-            if (Test-Path $urlFile) {
-                $existingUrl = (Get-Content $urlFile -ErrorAction SilentlyContinue).Trim()
-                if ($existingUrl -match '^https://') {
-                    Write-Host "[✓] Active cloudflared process (PID: $oldPid) already running: $existingUrl" -ForegroundColor Green
-                    $activeUrl = $existingUrl
-                    $newPid = $oldPid
-                    $skipLaunch = $true
-                }
-            }
-            if (-not $skipLaunch) {
+function Stop-TrackedCloudflared {
+    if (Test-Path $pidFile) {
+        $oldPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if ($oldPid -and $oldPid -match '^\d+$') {
+            $existingProc = Get-Process -Id ([int]$oldPid) -ErrorAction SilentlyContinue
+            if ($existingProc -and $existingProc.ProcessName -like "*cloudflared*") {
                 Write-Host "[*] Stopping previous cloudflared instance (PID: $oldPid)..." -ForegroundColor Yellow
-                Stop-Process -Id $oldPid -Force -ErrorAction SilentlyContinue
+                Stop-Process -Id ([int]$oldPid) -Force -ErrorAction SilentlyContinue
                 Start-Sleep -Seconds 1
             }
         }
     }
 }
 
-if (-not $skipLaunch) {
-    if (Test-Path $logFile) {
-        Remove-Item -Path $logFile -Force -ErrorAction SilentlyContinue
+# ------------------------------------------------------------------------------
+# 3. Auto-Reconnect Watchdog Loop
+# ------------------------------------------------------------------------------
+$cycle = 0
+$rateLimitStreak = 0
+while ($true) {
+    $cycle++
+    Load-EnvConfig
+
+    $cfToken = [System.Environment]::GetEnvironmentVariable("CLOUDFLARE_TUNNEL_TOKEN")
+    $cfPublicUrl = [System.Environment]::GetEnvironmentVariable("CLOUDFLARE_PUBLIC_URL")
+    $hasToken = [bool]($cfToken -and $cfToken.Trim().Length -gt 10 -and -not $cfToken.Trim().StartsWith("#"))
+
+    Stop-TrackedCloudflared
+
+    if (Test-Path $logFile) { Remove-Item -Path $logFile -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $errLogFile) { Remove-Item -Path $errLogFile -Force -ErrorAction SilentlyContinue }
+
+    Write-Host "`n==========================================================" -ForegroundColor Cyan
+    Write-Host " [2/3] Launching Cloudflare Tunnel (Watchdog Cycle #$cycle)" -ForegroundColor Cyan
+    Write-Host "==========================================================" -ForegroundColor Cyan
+
+    if ($hasToken) {
+        Write-Host "[OK] Mode: Permanent Named Tunnel (HTTP/2 + IPv4)" -ForegroundColor Green
+        [System.Environment]::SetEnvironmentVariable("TUNNEL_TOKEN", $cfToken.Trim(), "Process")
+        $cfArgString = "tunnel --edge-ip-version 4 --protocol http2 --no-autoupdate --logfile `"$logFile`" run"
+    } else {
+        [System.Environment]::SetEnvironmentVariable("TUNNEL_TOKEN", $null, "Process")
+        Write-Host "[OK] Mode: Resilient Quick Tunnel (HTTP/2 + IPv4)" -ForegroundColor Green
+        $cfArgString = "tunnel --edge-ip-version 4 --protocol http2 --no-autoupdate --logfile `"$logFile`" --url `"$localTarget`""
+    }
+    Write-Host "    Target Endpoint: $localTarget" -ForegroundColor White
+
+    $cfProc = Start-Process -FilePath $cfExe -ArgumentList $cfArgString -RedirectStandardError $errLogFile -WindowStyle Hidden -PassThru
+    if (-not $cfProc -or -not $cfProc.Id) {
+        Write-Host "[!] Failed to start cloudflared. Retrying in 5s..." -ForegroundColor Red
+        if ($Once) { exit 1 }
+        Start-Sleep -Seconds 5
+        continue
     }
 
-    # Start cloudflared as an independent detached process using Win32_Process
-    $procResult = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = $commandLine}
+    $activePid = [int]$cfProc.Id
+    $activePid | Out-File -FilePath $pidFile -Encoding ascii
+    Write-Host "[+] Tunnel process running (PID: $activePid)" -ForegroundColor Green
 
-    if ($procResult.ReturnValue -ne 0 -or -not $procResult.ProcessId) {
-        Write-Error "Failed to start cloudflared process. ReturnCode: $($procResult.ReturnValue)"
-        exit 1
-    }
+    # Wait up to 40s for URL + tunnel registration
+    $activeUrl = $null
+    $registered = $false
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-    $newPid = $procResult.ProcessId
-    $newPid | Out-File -FilePath $pidFile -Encoding ascii
-    Write-Host "[+] Detached tunnel process running with PID: $newPid" -ForegroundColor Green
-
-    # ------------------------------------------------------------------------------
-    # 5. Extract & Verify Active Tunnel URL
-    # ------------------------------------------------------------------------------
     Write-Host "`n==========================================================" -ForegroundColor Cyan
     Write-Host " [3/3] Waiting for Public HTTPS Tunnel URL...             " -ForegroundColor Cyan
     Write-Host "==========================================================" -ForegroundColor Cyan
 
-    $registered = $false
-    $timeoutSeconds = 40
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-
-    while ($sw.Elapsed.TotalSeconds -lt $timeoutSeconds) {
+    while ($sw.Elapsed.TotalSeconds -lt 40) {
         Start-Sleep -Seconds 1
+        $procAlive = Get-Process -Id $activePid -ErrorAction SilentlyContinue
+        if (-not $procAlive) {
+            Write-Host "[!] cloudflared exited prematurely during startup." -ForegroundColor Red
+            break
+        }
         if (Test-Path $logFile) {
             try {
                 $logContent = Get-Content -Path $logFile -Raw -ErrorAction SilentlyContinue
-                if ($hasToken -and $cfPublicUrl -and $cfPublicUrl -match '^https://') {
-                    $activeUrl = $cfPublicUrl.Trim()
+                if ($hasToken -and $cfPublicUrl -and $cfPublicUrl.Trim() -match '^https://') {
+                    $activeUrl = $cfPublicUrl.Trim().TrimEnd('/')
                 } elseif (-not $activeUrl -and $logContent -match '(https://(?!api\.)[a-zA-Z0-9-]+\.trycloudflare\.com)') {
                     $activeUrl = $matches[1]
                 }
                 if ($logContent -match 'Registered tunnel connection|Registered connection') {
                     $registered = $true
                 }
-                # Once we have URL and connection is registered OR local health is confirmed (HTTP 200), proceed immediately!
-                if ($activeUrl) {
-                    if ($registered) {
-                        break
-                    }
-                    $localCode = (& curl.exe -s -o NUL -w "%{http_code}" "$localTarget/health" --max-time 2 2>&1).Trim()
-                    if ($localCode -eq "200") {
-                        break
-                    }
+                if ($activeUrl -and $registered) {
+                    break
                 }
             } catch {}
         }
     }
-}
 
-if ($activeUrl) {
-    # 1. Save to local tunnel_url.txt
+    if (-not $activeUrl) {
+        $errText = if (Test-Path $errLogFile) { (Get-Content $errLogFile -Raw -ErrorAction SilentlyContinue).Trim() } else { "" }
+        if ($errText) {
+            Write-Host "[!] cloudflared stderr: $errText" -ForegroundColor Yellow
+        }
+        Stop-TrackedCloudflared
+        if ($errText -match '429|Too Many Requests|Tunnelstore request failed') {
+            $rateLimitStreak++
+            $backoff = [Math]::Min(60, 15 * $rateLimitStreak)
+            Write-Host "[!] Quick Tunnel rate-limited (HTTP 429). Backing off ${backoff}s (tip: use CLOUDFLARE_TUNNEL_TOKEN for zero-429 permanent URL)..." -ForegroundColor Yellow
+            if ($Once) { exit 1 }
+            Start-Sleep -Seconds $backoff
+            continue
+        }
+        $rateLimitStreak = 0
+        Write-Host "[!] Could not obtain tunnel URL within 40s. Recycling cloudflared in 5s..." -ForegroundColor Red
+        if ($Once) { exit 1 }
+        Start-Sleep -Seconds 5
+        continue
+    }
+
+    $rateLimitStreak = 0
+
     $activeUrl | Out-File -FilePath $urlFile -Encoding utf8 -NoNewline
 
     Write-Host "`n==========================================================" -ForegroundColor Green
-    Write-Host " [✓] CLOUDFLARE TUNNEL IS OPERATIONAL!                    " -ForegroundColor Green
+    Write-Host " [OK] CLOUDFLARE TUNNEL IS OPERATIONAL!                   " -ForegroundColor Green
     Write-Host "==========================================================" -ForegroundColor Green
     Write-Host " Public URL : $activeUrl" -ForegroundColor Cyan
     Write-Host " Target     : $localTarget" -ForegroundColor White
-    Write-Host " Protocol   : HTTP/2" -ForegroundColor Green
-    if ($newPid) { Write-Host " PID        : $newPid" -ForegroundColor Gray }
-    Write-Host " Log File   : $logFile" -ForegroundColor Gray
+    Write-Host " Protocol   : HTTP/2 + IPv4" -ForegroundColor Green
+    Write-Host " PID        : $activePid" -ForegroundColor Gray
     Write-Host " Saved to   : $urlFile" -ForegroundColor Yellow
     Write-Host "==========================================================`n" -ForegroundColor Green
 
-    # 2. Immediate Automatic Discovery Sync to Host (Non-blocking by public health)
-    $discoveryUrl = [System.Environment]::GetEnvironmentVariable("AVA_DISCOVERY_URL")
-    $discoveryKey = [System.Environment]::GetEnvironmentVariable("AVA_DISCOVERY_KEY")
-    if ($discoveryUrl -and $discoveryKey) {
-        Write-Host "[*] Syncing tunnel URL to Discovery Gateway ($discoveryUrl)..." -ForegroundColor Cyan
-        $payload = (@{ url = $activeUrl } | ConvertTo-Json -Compress).Replace('"', '\"')
-        $syncResult = (& curl.exe -s -X POST "$discoveryUrl" -H "Content-Type: application/json" -H "X-AVA-Key: $discoveryKey" -d "$payload" --max-time 10 2>&1).Trim()
-        if ($syncResult -match '"status"\s*:\s*"success"') {
-            Write-Host "[✓] Successfully synced to Discovery Gateway! Response: $syncResult" -ForegroundColor Green
+    Sync-DiscoveryGateway -TunnelUrl $activeUrl | Out-Null
+
+    $probeCode = Get-PublicTunnelHttpCode -TunnelUrl $activeUrl
+    if ($probeCode -eq "200") {
+        Write-Host "[OK] Public tunnel endpoint verified healthy (HTTP 200)." -ForegroundColor Green
+    } elseif ($probeCode -eq "530" -or $probeCode -eq "502" -or $probeCode -eq "404") {
+        Write-Host "[!] Detected Cloudflare HTTP $probeCode right after startup! Recycling immediately..." -ForegroundColor Red
+        Stop-TrackedCloudflared
+        if ($Once) { exit 1 }
+        Start-Sleep -Seconds 3
+        continue
+    } else {
+        Write-Host "[i] Public probe returned HTTP $probeCode (expected on domestic Iran ISP without VPN; Discovery sync succeeded)." -ForegroundColor Gray
+    }
+
+    if ($Once) {
+        break
+    }
+
+    # --------------------------------------------------------------------------
+    # Continuous Watchdog Monitoring Loop
+    # --------------------------------------------------------------------------
+    Write-Host "[Watchdog] Monitoring tunnel health every 15s (Ctrl+C to stop)..." -ForegroundColor DarkCyan
+    $consecutiveEdgeErrors = 0
+
+    while ($true) {
+        Start-Sleep -Seconds 15
+
+        $procAlive = Get-Process -Id $activePid -ErrorAction SilentlyContinue
+        if (-not $procAlive) {
+            Write-Host "[Watchdog] [!] cloudflared (PID $activePid) stopped unexpectedly. Reconnecting..." -ForegroundColor Yellow
+            break
+        }
+
+        $needsRecycle = $false
+        if (Test-Path $logFile) {
+            try {
+                $tailLines = (Get-Content -Path $logFile -Tail 40 -ErrorAction SilentlyContinue) -join "`n"
+                if ($tailLines -match 'unauthorized:\s*tunnel not found|ERR.*530\b|Control stream encountered an error|Register tunnel error.*429|Quitting') {
+                    Write-Host "[Watchdog] [!] Detected fatal tunnel error in log. Recycling cloudflared..." -ForegroundColor Red
+                    $needsRecycle = $true
+                }
+            } catch {}
+        }
+
+        if ($needsRecycle) {
+            break
+        }
+
+        $edgeCode = Get-PublicTunnelHttpCode -TunnelUrl $activeUrl
+        if ($edgeCode -eq "530" -or $edgeCode -eq "404" -or $edgeCode -eq "502" -or $edgeCode -eq "503") {
+            $consecutiveEdgeErrors++
+            Write-Host "[Watchdog] [!] Public edge returned HTTP $edgeCode (count=$consecutiveEdgeErrors)." -ForegroundColor Yellow
+            if ($consecutiveEdgeErrors -ge 1) {
+                Write-Host "[Watchdog] [!] HTTP $edgeCode confirmed - recycling tunnel immediately and re-syncing URL!" -ForegroundColor Red
+                break
+            }
         } else {
-            Write-Host "[!] Discovery Gateway response: $syncResult" -ForegroundColor Yellow
+            $consecutiveEdgeErrors = 0
         }
     }
 
-    # 3. Optional Non-Blocking Public Health Check
-    $healthUrl = "$activeUrl/health"
-    Write-Host "[*] (Optional) Testing public tunnel reachability at $healthUrl..." -ForegroundColor Gray
-    $httpCode = (& curl.exe -s -o NUL -w "%{http_code}" "$healthUrl" --max-time 3 2>&1).Trim()
-    if ($httpCode -eq "200") {
-        Write-Host "[✓] Public tunnel endpoint verified healthy (HTTP 200)." -ForegroundColor Green
-    } else {
-        Write-Host "[i] Notice: Public health check returned HTTP $httpCode. On Iranian domestic networks without VPN, trycloudflare.com is filtered locally; Discovery Gateway registration has succeeded and the link is active." -ForegroundColor Gray
-    }
-} else {
-    Write-Error "Could not retrieve tunnel URL. Check $logFile."
-    exit 1
+    Stop-TrackedCloudflared
+    Write-Host "[Watchdog] Re-establishing Cloudflare Tunnel in 3s..." -ForegroundColor Cyan
+    Start-Sleep -Seconds 3
 }

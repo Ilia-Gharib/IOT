@@ -20,12 +20,16 @@ logger = logging.getLogger("SmartBuildingVoiceGateway.Monitor")
 
 
 def get_hardware_telemetry() -> Dict[str, Any]:
-    """Collects real-time CPU %, RAM %, and NVIDIA GPU utilization via psutil and nvidia-smi."""
+    """Collects real-time CPU %, RAM %, Disk %, uptime, and NVIDIA GPU utilization."""
     cpu_percent: Optional[float] = None
     cpu_count: Optional[int] = None
     ram_percent: Optional[float] = None
     ram_used_gb: Optional[float] = None
     ram_total_gb: Optional[float] = None
+    disk_percent: Optional[float] = None
+    disk_used_gb: Optional[float] = None
+    disk_total_gb: Optional[float] = None
+    uptime_seconds: Optional[int] = None
 
     if psutil is not None:
         try:
@@ -35,6 +39,11 @@ def get_hardware_telemetry() -> Dict[str, Any]:
             ram_percent = round(float(mem.percent), 1)
             ram_used_gb = round(mem.used / (1024 ** 3), 2)
             ram_total_gb = round(mem.total / (1024 ** 3), 2)
+            disk = psutil.disk_usage("/")
+            disk_percent = round(float(disk.percent), 1)
+            disk_used_gb = round(disk.used / (1024 ** 3), 2)
+            disk_total_gb = round(disk.total / (1024 ** 3), 2)
+            uptime_seconds = max(0, int(time.time() - psutil.boot_time()))
         except Exception as exc:
             logger.warning(f"psutil telemetry error: {exc}")
 
@@ -81,16 +90,25 @@ def get_hardware_telemetry() -> Dict[str, Any]:
     except Exception as exc:
         logger.debug(f"nvidia-smi probe unavailable: {exc}")
 
+    ram_block = {
+        "percent": ram_percent,
+        "used_gb": ram_used_gb,
+        "total_gb": ram_total_gb,
+    }
     return {
         "psutil_available": psutil is not None,
+        "uptime_seconds": uptime_seconds,
         "cpu": {
             "percent": cpu_percent,
             "cores": cpu_count,
+            "cores_logical": cpu_count,
         },
-        "ram": {
-            "percent": ram_percent,
-            "used_gb": ram_used_gb,
-            "total_gb": ram_total_gb,
+        "ram": ram_block,
+        "memory": dict(ram_block),
+        "disk": {
+            "percent": disk_percent,
+            "used_gb": disk_used_gb,
+            "total_gb": disk_total_gb,
         },
         "gpu": gpu_info,
     }

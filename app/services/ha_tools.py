@@ -12,6 +12,7 @@ try:
         execute_home_assistant_service,
         get_floor_entities_summary,
     )
+    from app.services.web_browser_tool import browse_web_page
 except ImportError:
     from auth import AuthUser, format_floor_forbidden_detail
     from ha_client import (
@@ -20,20 +21,22 @@ except ImportError:
         execute_home_assistant_service,
         get_floor_entities_summary,
     )
+    from services.web_browser_tool import browse_web_page
 
 logger = logging.getLogger("SmartBuildingVoiceGateway.HATools")
 
 ToolHandler = Callable[[Dict[str, Any], AuthUser], Awaitable[Dict[str, Any]]]
 
 
-def build_ha_function_declarations() -> List[types.FunctionDeclaration]:
-    """Builds Gemini Live FunctionDeclarations covering all Home Assistant controls."""
+def build_ha_function_declarations(target_floor: Optional[int] = None) -> List[types.FunctionDeclaration]:
+    """Builds Gemini Live FunctionDeclarations scoped to the active floor."""
+    floor_hint = f"فقط طبقه {int(target_floor)}" if target_floor is not None else "طبقه مجاز کاربر"
     return [
         types.FunctionDeclaration(
             name="list_floor_devices",
             description=(
-                "دریافت لیست لحظه‌ای دستگاه‌ها، چراغ‌ها، کلیدها، ترموستات‌ها، پرده‌ها و سنسورهای "
-                "ثبت‌شده در طبقه مجاز کاربر به همراه وضعیت فعلی آن‌ها از Home Assistant."
+                f"دریافت لیست لحظه‌ای دستگاه‌ها، چراغ‌ها، کلیدها، ترموستات‌ها و سنسورهای "
+                f"{floor_hint} به همراه وضعیت فعلی آن‌ها از Home Assistant."
             ),
             behavior=types.Behavior.NON_BLOCKING,
             parameters={
@@ -41,7 +44,7 @@ def build_ha_function_declarations() -> List[types.FunctionDeclaration]:
                 "properties": {
                     "floor": {
                         "type": "INTEGER",
-                        "description": "شماره طبقه (۱ تا ۵). در صورت عدم ارسال، طبقه پیش‌فرض کاربر بررسی می‌شود.",
+                        "description": f"شماره طبقه ({floor_hint}). در صورت عدم ارسال، همان طبقه استفاده می‌شود.",
                     }
                 },
             },
@@ -181,11 +184,29 @@ def build_ha_function_declarations() -> List[types.FunctionDeclaration]:
                 "required": ["domain", "service", "entity_id"],
             },
         ),
+        types.FunctionDeclaration(
+            name="browse_web_page",
+            description=(
+                "باز کردن و خواندن متن یک صفحه وب عمومی با مرورگر؛ فقط زمانی صدا زده شود که کاربر "
+                "صراحتاً آدرس یا باز کردن یک صفحه خاص را بخواهد و جستجوی عادی کافی نباشد."
+            ),
+            behavior=types.Behavior.NON_BLOCKING,
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "url": {
+                        "type": "STRING",
+                        "description": "آدرس کامل صفحه وب عمومی (http یا https).",
+                    }
+                },
+                "required": ["url"],
+            },
+        ),
     ]
 
 
-def build_ha_live_tools() -> List[types.Tool]:
-    return [types.Tool(function_declarations=build_ha_function_declarations())]
+def build_ha_live_tools(target_floor: Optional[int] = None) -> List[types.Tool]:
+    return [types.Tool(function_declarations=build_ha_function_declarations(target_floor=target_floor))]
 
 
 def _resolve_authorized_floor(raw_floor: Any, auth_user: AuthUser) -> int:
@@ -251,11 +272,20 @@ async def execute_ha_tool_call(
     if custom_handlers and name in custom_handlers:
         return await custom_handlers[name](params, auth_user)
 
+    if name == "browse_web_page":
+        url = str(params.get("url") or "").strip()
+        return await browse_web_page(url)
+
     try:
         target_floor = _resolve_authorized_floor(params.get("floor"), auth_user)
 
         if name == "list_floor_devices":
-            entities = await asyncio.to_thread(get_floor_entities_summary, target_floor)
+            entities = await asyncio.to_thread(
+                get_floor_entities_summary,
+                target_floor,
+                raise_on_error=True,
+                use_cache=False,
+            )
             return {
                 "ok": True,
                 "floor": target_floor,
@@ -285,10 +315,12 @@ async def execute_ha_tool_call(
             action = str(params.get("action") or "").strip()
             service_data = {}
 
-            if domain == "number":
+            if domain in ("number", "input_number"):
                 service = "set_value"
                 if params.get("temperature") is not None:
                     service_data["value"] = float(params["temperature"])
+                elif params.get("value") is not None:
+                    service_data["value"] = float(params["value"])
             else:
                 if action in ("turn_on", "turn_off"):
                     service = action
@@ -365,19 +397,25 @@ async def execute_ha_tool_call(
         )
         return {
             "ok": False,
+            "status_code": 403,
             "error_code": "FLOOR_FORBIDDEN",
             "detail": str(perm_err),
+            "message": str(perm_err),
         }
     except HAServiceError as ha_err:
         return {
             "ok": False,
+            "status_code": ha_err.status_code,
             "error_code": ha_err.error_code,
             "detail": ha_err.detail,
+            "message": ha_err.detail,
         }
     except Exception as exc:
         logger.exception(f"HA tool '{name}' execution failed: {exc}")
         return {
             "ok": False,
+            "status_code": 400 if isinstance(exc, ValueError) else 500,
             "error_code": "TOOL_EXECUTION_ERROR",
             "detail": f"خطا در اجرای ابزار {name}: {exc}",
+            "message": f"خطا در اجرای ابزار {name}: {exc}",
         }

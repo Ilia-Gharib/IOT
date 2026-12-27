@@ -1,0 +1,10 @@
+{
+  "default_daily_minutes": 10,
+  "default_monthly_minutes": 300,
+  "floors": {
+    "1": { "daily_minutes": 10, "monthly_minutes": 300 },
+    "2": { "daily_minutes": 10, "monthly_minutes": 300 },
+    "3": { "daily_minutes": 10, "monthly_minutes": 300 },
+    "4": { "daily_minutes": 10, "monthly_minutes": 300 }
+  }
+}

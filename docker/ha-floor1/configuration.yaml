@@ -11,7 +11,6 @@ http:
     - 127.0.0.1
     - ::1
     - 172.16.0.0/12
-    - 192.168.0.0/16
 
 demo:
 
@@ -38,34 +37,29 @@ input_number:
     initial: 24
     unit_of_measurement: "°C"
 
-light:
-  - platform: template
-    lights:
-      living_room:
-        friendly_name: "چراغ پذیرایی"
-        value_template: "{{ is_state('input_boolean.living_room_light', 'on') }}"
+template:
+  - light:
+      - name: "چراغ پذیرایی"
+        unique_id: floor1_living_room
+        default_entity_id: light.living_room
+        state: "{{ is_state('input_boolean.living_room_light', 'on') }}"
         turn_on:
-          service: input_boolean.turn_on
+          action: input_boolean.turn_on
           target:
             entity_id: input_boolean.living_room_light
         turn_off:
-          service: input_boolean.turn_off
+          action: input_boolean.turn_off
           target:
             entity_id: input_boolean.living_room_light
-      kitchen:
-        friendly_name: "چراغ آشپزخانه"
-        value_template: "{{ is_state('input_boolean.kitchen_light', 'on') }}"
+      - name: "چراغ آشپزخانه"
+        unique_id: floor1_kitchen
+        default_entity_id: light.kitchen
+        state: "{{ is_state('input_boolean.kitchen_light', 'on') }}"
         turn_on:
-          service: input_boolean.turn_on
+          action: input_boolean.turn_on
           target:
             entity_id: input_boolean.kitchen_light
         turn_off:
-          service: input_boolean.turn_off
+          action: input_boolean.turn_off
           target:
             entity_id: input_boolean.kitchen_light
-
-cover:
-  - platform: demo
-
-climate:
-  - platform: demo

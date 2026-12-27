@@ -174,12 +174,6 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _quickLoginAsIlia() {
-    _usernameController.text = 'ilia';
-    _passwordController.text = '123456';
-    _handleLogin(overrideUser: 'ilia', overridePass: '123456');
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -490,22 +484,6 @@ class _LoginScreenState extends State<LoginScreen> {
                               'ورود به سامانه',
                               style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                             ),
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Quick test user login button
-                    OutlinedButton.icon(
-                      onPressed: _isLoading ? null : _quickLoginAsIlia,
-                      icon: const Icon(Icons.flash_on_rounded, size: 18, color: Color(0xFF06B6D4)),
-                      label: const Text(
-                        'ورود سریع به عنوان ilia (کاربر تست)',
-                        style: TextStyle(fontSize: 13, color: Color(0xFF06B6D4)),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        side: const BorderSide(color: Color(0xFF06B6D4), width: 1),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      ),
                     ),
                   ] else ...[
                     // REGISTRATION FORM

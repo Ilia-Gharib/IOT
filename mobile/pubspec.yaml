@@ -1,7 +1,7 @@
 name: ava_mobile
 description: "AVA - Smart Building Voice Assistant Mobile Client"
 publish_to: 'none'
-version: 2.0.12+12
+version: 2.0.15+15
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -14,10 +14,8 @@ dependencies:
   http: ^1.2.1
   shared_preferences: ^2.2.3
   record: ^5.1.2
-  path_provider: ^2.1.3
   permission_handler: ^11.3.1
   connectivity_plus: 6.1.0
-
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -26,7 +24,6 @@ dev_dependencies:
 dependency_overrides:
   record_platform_interface: 1.1.0
   shared_preferences_android: 2.3.4
-  path_provider_android: 2.2.15
 
 flutter:
   uses-material-design: true

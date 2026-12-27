@@ -8,27 +8,75 @@ from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 import requests
+from requests.adapters import HTTPAdapter
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 logger = logging.getLogger("SmartBuildingVoiceGateway.HA")
+
+# Dedicated direct HTTP session for local Home Assistant instances (never routed via proxy)
+_ha_direct_session = requests.Session()
+_ha_direct_session.trust_env = False
+_ha_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_ha_direct_session.mount("http://", _ha_adapter)
+_ha_direct_session.mount("https://", _ha_adapter)
 
 # ---------------------------------------------------------------------------
 # Home Assistant Constants & Docker Floor Endpoints
 # ---------------------------------------------------------------------------
 HA_OFFLINE_PERSIAN_MESSAGE = "ارتباط با سیستم هوشمند این طبقه قطع است و در حال حاضر دسترسی ندارم."
 
-ALLOWED_DOMAINS: Set[str] = {"light", "switch", "climate", "cover", "fan", "number", "select", "scene", "script"}
+ALLOWED_DOMAINS: Set[str] = {
+    "light",
+    "switch",
+    "climate",
+    "cover",
+    "fan",
+    "number",
+    "select",
+    "scene",
+    "script",
+    "input_boolean",
+    "input_number",
+}
+VISIBLE_DEVICE_DOMAINS: Set[str] = ALLOWED_DOMAINS | {"sensor", "binary_sensor"}
 ALLOWED_SERVICES_BY_DOMAIN: Dict[str, Set[str]] = {
     "light": {"turn_on", "turn_off", "toggle"},
     "switch": {"turn_on", "turn_off", "toggle"},
-    "cover": {"turn_on", "turn_off", "toggle", "open_cover", "close_cover", "stop_cover"},
+    "cover": {"turn_on", "turn_off", "toggle", "open_cover", "close_cover", "stop_cover", "set_cover_position"},
     "fan": {"turn_on", "turn_off", "toggle", "set_percentage"},
     "climate": {"turn_on", "turn_off", "toggle", "set_temperature", "set_hvac_mode"},
     "number": {"set_value"},
     "select": {"select_option"},
     "scene": {"turn_on"},
     "script": {"turn_on"},
+    "input_boolean": {"turn_on", "turn_off", "toggle"},
+    "input_number": {"set_value"},
 }
+_IGNORED_SENSOR_PREFIXES: Tuple[str, ...] = (
+    "sensor.backup_",
+    "sensor.sun_",
+    "binary_sensor.sun_",
+    "sensor.date",
+    "sensor.time",
+    "sensor.uptime",
+    "sensor.last_boot",
+    "binary_sensor.updater",
+    "binary_sensor.remote_ui",
+    "sensor.hacs",
+    "sensor.home_assistant",
+    "sensor.hass_",
+)
+_IGNORED_SENSOR_SUFFIXES: Tuple[str, ...] = (
+    "_battery_charging",
+    "_next_dawn",
+    "_next_dusk",
+    "_next_midnight",
+    "_next_noon",
+    "_next_rising",
+    "_next_setting",
+    "_solar_elevation",
+    "_solar_azimuth",
+)
 FORBIDDEN_TARGET_KEYS: Set[str] = {
     "entity_id",
     "area_id",
@@ -58,25 +106,43 @@ def get_allowed_entities() -> Set[str]:
 
 
 def get_ha_instance_config(floor: int) -> Dict[str, str]:
-    """Resolves live URL and Long-Lived Access Token for Floor 1 to 4."""
+    """Resolves live URL and Long-Lived Access Token dynamically from houses registry or .env."""
+    env_url = os.getenv(f"HA_FLOOR{floor}_URL", "").strip()
+    env_token = (
+        os.getenv(f"HA_TOKEN_FLOOR{floor}", "").strip()
+        or os.getenv(f"HA_FLOOR{floor}_TOKEN", "").strip()
+    )
+
+    try:
+        try:
+            from app.houses import get_house_by_floor
+        except ImportError:
+            from houses import get_house_by_floor  # type: ignore
+        house = get_house_by_floor(floor, include_secrets=True)
+    except Exception:
+        house = None
+
+    if house is not None:
+        url = str(house.get("effective_ha_url") or env_url).strip()
+        if url.startswith("http://localhost:"):
+            url = "http://127.0.0.1:" + url[len("http://localhost:") :]
+        token = str(house.get("ha_token") or env_token).strip()
+        return {"url": url, "token": token}
+
     if floor == 1:
-        url = os.getenv("HA_FLOOR1_URL", "http://localhost:8124").strip() or "http://localhost:8124"
-        token = (
-            os.getenv("HA_TOKEN_FLOOR1", "").strip()
-            or os.getenv("HA_FLOOR1_TOKEN", "").strip()
-        )
-        return {"url": url, "token": token}
+        fallback = "http://127.0.0.1:8124"
+        u = env_url or fallback
+        if u.startswith("http://localhost:"):
+            u = "http://127.0.0.1:" + u[len("http://localhost:") :]
+        return {"url": u, "token": env_token}
     if floor == 2:
-        url = os.getenv("HA_FLOOR2_URL", "http://localhost:8125").strip() or "http://localhost:8125"
-        token = (
-            os.getenv("HA_TOKEN_FLOOR2", "").strip()
-            or os.getenv("HA_FLOOR2_TOKEN", "").strip()
-        )
-        return {"url": url, "token": token}
-    if floor in (3, 4, 5):
-        url = os.getenv(f"HA_FLOOR{floor}_URL", "").strip()
-        token = os.getenv(f"HA_TOKEN_FLOOR{floor}", "").strip() or os.getenv(f"HA_FLOOR{floor}_TOKEN", "").strip()
-        return {"url": url, "token": token}
+        fallback = "http://127.0.0.1:8125"
+        u = env_url or fallback
+        if u.startswith("http://localhost:"):
+            u = "http://127.0.0.1:" + u[len("http://localhost:") :]
+        return {"url": u, "token": env_token}
+    if 3 <= floor <= 100:
+        return {"url": env_url, "token": env_token}
     raise ValueError(f"Unsupported Home Assistant floor: {floor}")
 
 
@@ -88,24 +154,72 @@ _entities_cache: Dict[int, Tuple[float, List[Dict[str, Any]]]] = {}
 _entities_cache_lock = threading.Lock()
 
 
-def get_floor_entities_summary(floor: int) -> List[Dict[str, Any]]:
-    """Fetches real registered entities from the target floor's Home Assistant instance with a 15-second cache."""
-    now = time.time()
+def _is_relevant_floor_entity(eid: str, domain: str, attrs: Dict[str, Any]) -> bool:
+    """Filters out HA internal/system entities (sun, zone, person, weather, diagnostic noise)."""
+    if domain not in VISIBLE_DEVICE_DOMAINS:
+        return False
+    low_eid = eid.lower()
+    if attrs.get("restored") is True:
+        return False
+    if domain in ("sensor", "binary_sensor"):
+        if any(low_eid.startswith(prefix) for prefix in _IGNORED_SENSOR_PREFIXES):
+            return False
+        if any(low_eid.endswith(suffix) for suffix in _IGNORED_SENSOR_SUFFIXES):
+            return False
+        if str(attrs.get("device_class") or "").lower() == "timestamp":
+            return False
+    return True
+
+
+def invalidate_floor_entities_cache(floor: Optional[int] = None) -> None:
     with _entities_cache_lock:
-        cached = _entities_cache.get(floor)
-        if cached is not None:
-            cached_at, cached_entities = cached
-            if now - cached_at < _ENTITIES_CACHE_TTL_SECONDS:
-                return list(cached_entities)
+        if floor is None:
+            _entities_cache.clear()
+        else:
+            _entities_cache.pop(floor, None)
+
+
+def get_floor_entities_summary(
+    floor: int,
+    *,
+    raise_on_error: bool = False,
+    use_cache: bool = True,
+) -> List[Dict[str, Any]]:
+    """Fetches real registered entities from the target floor's Home Assistant instance."""
+    now = time.time()
+    if use_cache:
+        with _entities_cache_lock:
+            cached = _entities_cache.get(floor)
+            if cached is not None:
+                cached_at, cached_entities = cached
+                if now - cached_at < _ENTITIES_CACHE_TTL_SECONDS:
+                    return list(cached_entities)
 
     try:
         cfg = get_ha_instance_config(floor)
-    except Exception:
+    except Exception as exc:
+        if raise_on_error:
+            raise HAServiceError(
+                detail=f"تنظیمات Home Assistant برای طبقه {floor} معتبر نیست.",
+                status_code=503,
+                error_code="HA_NOT_CONFIGURED",
+                floor=floor,
+            ) from exc
         return []
 
     base_url = cfg.get("url", "").rstrip("/")
     token = cfg.get("token", "")
+    parsed = urlparse(base_url) if base_url else None
+    floor_port = (parsed.port if parsed else None) or (8123 + floor)
     if not base_url:
+        if raise_on_error:
+            raise HAServiceError(
+                detail=f"آدرس Home Assistant برای طبقه {floor} پیکربندی نشده است.",
+                status_code=503,
+                error_code="HA_NOT_CONFIGURED",
+                floor=floor,
+                floor_port=floor_port,
+            )
         return []
 
     headers: Dict[str, str] = {}
@@ -113,9 +227,29 @@ def get_floor_entities_summary(floor: int) -> List[Dict[str, Any]]:
         headers["Authorization"] = f"Bearer {token}"
 
     try:
-        resp = requests.get(f"{base_url}/api/states", headers=headers, timeout=3.0)
+        resp = _ha_direct_session.get(f"{base_url}/api/states", headers=headers, timeout=3.0)
+        if resp.status_code in (401, 403):
+            logger.warning(f"Auth failure fetching states from Floor {floor} HA ({base_url}): HTTP {resp.status_code}")
+            if raise_on_error:
+                raise HAServiceError(
+                    detail=f"احراز هویت با Home Assistant طبقه {floor} ناموفق بود (توکن نامعتبر).",
+                    status_code=502,
+                    error_code="HA_UNAUTHORIZED",
+                    floor=floor,
+                    floor_port=floor_port,
+                )
+            return []
+
         if resp.status_code != 200:
             logger.warning(f"Failed to fetch states from Floor {floor} HA ({base_url}): HTTP {resp.status_code}")
+            if raise_on_error:
+                raise HAServiceError(
+                    detail=f"خطای Home Assistant طبقه {floor} هنگام دریافت لیست تجهیزات (کد {resp.status_code}).",
+                    status_code=502,
+                    error_code="HA_HTTP_ERROR",
+                    floor=floor,
+                    floor_port=floor_port,
+                )
             with _entities_cache_lock:
                 if floor in _entities_cache:
                     return list(_entities_cache[floor][1])
@@ -123,6 +257,14 @@ def get_floor_entities_summary(floor: int) -> List[Dict[str, Any]]:
 
         states = resp.json()
         if not isinstance(states, list):
+            if raise_on_error:
+                raise HAServiceError(
+                    detail=f"پاسخ نامعتبر از Home Assistant طبقه {floor}.",
+                    status_code=502,
+                    error_code="HA_INVALID_RESPONSE",
+                    floor=floor,
+                    floor_port=floor_port,
+                )
             return []
 
         summary: List[Dict[str, Any]] = []
@@ -133,17 +275,14 @@ def get_floor_entities_summary(floor: int) -> List[Dict[str, Any]]:
             if not eid or "." not in eid:
                 continue
             domain = eid.split(".", 1)[0].lower()
-            if (
-                eid.startswith("sensor.backup_")
-                or eid.startswith("event.backup_")
-                or domain in ("conversation", "zone")
-            ):
-                continue
             attrs = s.get("attributes") if isinstance(s.get("attributes"), dict) else {}
+            if not _is_relevant_floor_entity(eid, domain, attrs):
+                continue
             friendly_name = str(attrs.get("friendly_name") or eid).strip()
             raw_state = str(s.get("state") or "unknown").strip()
             unit = str(attrs.get("unit_of_measurement") or "").strip()
             state_display = f"{raw_state} {unit}".strip() if unit else raw_state
+            device_class = str(attrs.get("device_class") or "").strip()
 
             summary.append(
                 {
@@ -152,14 +291,42 @@ def get_floor_entities_summary(floor: int) -> List[Dict[str, Any]]:
                     "friendly_name": friendly_name,
                     "state": raw_state,
                     "state_display": state_display,
+                    "controllable": domain in ALLOWED_DOMAINS,
+                    "unit": unit,
+                    "device_class": device_class,
+                    "floor": floor,
                 }
             )
 
         with _entities_cache_lock:
             _entities_cache[floor] = (now, summary)
         return summary
+    except HAServiceError:
+        raise
+    except requests.exceptions.Timeout as exc:
+        logger.warning(f"Timeout fetching entities from Floor {floor} HA ({base_url}): {exc}")
+        if raise_on_error:
+            raise HAServiceError(
+                detail=f"پاسخی از سیستم هوشمند طبقه {floor} دریافت نشد (پایان مهلت زمانی).",
+                status_code=504,
+                error_code="HA_TIMEOUT",
+                floor=floor,
+                floor_port=floor_port,
+            ) from exc
+        with _entities_cache_lock:
+            if floor in _entities_cache:
+                return list(_entities_cache[floor][1])
+        return []
     except Exception as exc:
         logger.warning(f"Error fetching entities from Floor {floor} HA ({base_url}): {exc}")
+        if raise_on_error:
+            raise HAServiceError(
+                detail=HA_OFFLINE_PERSIAN_MESSAGE,
+                status_code=503,
+                error_code="HA_UNREACHABLE",
+                floor=floor,
+                floor_port=floor_port,
+            ) from exc
         with _entities_cache_lock:
             if floor in _entities_cache:
                 return list(_entities_cache[floor][1])
@@ -189,9 +356,21 @@ class HAServiceError(Exception):
 # Strict Pydantic Schema for LLM Home Assistant Commands
 # ---------------------------------------------------------------------------
 class LLMCommandSchema(BaseModel):
-    floor: int = Field(default=1, ge=1, le=5, description="Target floor number: 1 to 5")
-    domain: Literal["light", "switch", "climate", "cover", "fan", "number", "select", "scene", "script"] = Field(
-        description="Home Assistant domain: light, switch, climate, cover, fan, number, select, scene, script"
+    floor: int = Field(default=1, ge=1, le=100, description="Target floor/house number: 1 to 100")
+    domain: Literal[
+        "light",
+        "switch",
+        "climate",
+        "cover",
+        "fan",
+        "number",
+        "select",
+        "scene",
+        "script",
+        "input_boolean",
+        "input_number",
+    ] = Field(
+        description="Home Assistant domain: light, switch, climate, cover, fan, number, select, scene, script, input_boolean, input_number"
     )
     service: str = Field(min_length=1, description="Home Assistant service")
     entity_id: str = Field(min_length=1, description="Full Home Assistant entity_id, e.g., light.living_room")
@@ -307,7 +486,7 @@ def execute_home_assistant_service(
     logger.info(f"Dispatching HA request -> Floor {cmd.floor}: POST {endpoint} | Payload: {payload}")
 
     try:
-        resp = requests.post(
+        resp = _ha_direct_session.post(
             endpoint,
             headers=headers,
             json=payload,
@@ -353,6 +532,7 @@ def execute_home_assistant_service(
             floor_port=floor_port,
         )
 
+    invalidate_floor_entities_cache(cmd.floor)
     return {
         "ok": True,
         "status_code": resp.status_code,
@@ -361,8 +541,20 @@ def execute_home_assistant_service(
     }
 
 
-def check_ha_floor_health(floor: int, timeout: float = 1.5) -> Dict[str, Any]:
-    """Probes a floor's Home Assistant Docker container via GET /api/."""
+_HA_HEALTH_CACHE_TTL_SECONDS = 5.0
+_ha_health_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
+_ha_health_cache_lock = threading.Lock()
+
+
+def check_ha_floor_health(floor: int, timeout: float = 0.4, *, use_cache: bool = True) -> Dict[str, Any]:
+    """Probes a floor's Home Assistant Docker container via GET /api/ with short TTL cache to prevent LAN ping stalls."""
+    now = time.monotonic()
+    if use_cache:
+        with _ha_health_cache_lock:
+            cached = _ha_health_cache.get(floor)
+            if cached is not None and (now - cached[0]) < _HA_HEALTH_CACHE_TTL_SECONDS:
+                return dict(cached[1])
+
     cfg = get_ha_instance_config(floor)
     base_url = cfg["url"].rstrip("/")
     token = cfg["token"]
@@ -374,7 +566,7 @@ def check_ha_floor_health(floor: int, timeout: float = 1.5) -> Dict[str, Any]:
         headers["Authorization"] = f"Bearer {token}"
 
     try:
-        resp = requests.get(
+        resp = _ha_direct_session.get(
             f"{base_url}/api/",
             headers=headers,
             timeout=timeout,
@@ -382,7 +574,7 @@ def check_ha_floor_health(floor: int, timeout: float = 1.5) -> Dict[str, Any]:
         )
         # 200 = API ready + token valid; 401 = container online, token missing/invalid
         is_online = resp.status_code < 500
-        return {
+        result = {
             "floor": floor,
             "port": port,
             "url": base_url,
@@ -397,7 +589,7 @@ def check_ha_floor_health(floor: int, timeout: float = 1.5) -> Dict[str, Any]:
             ),
         }
     except requests.exceptions.RequestException:
-        return {
+        result = {
             "floor": floor,
             "port": port,
             "url": base_url,
@@ -407,3 +599,7 @@ def check_ha_floor_health(floor: int, timeout: float = 1.5) -> Dict[str, Any]:
             "status_code": None,
             "detail": "کانتینر آفلاین یا غیرقابل دسترس",
         }
+    if use_cache:
+        with _ha_health_cache_lock:
+            _ha_health_cache[floor] = (now, dict(result))
+    return result

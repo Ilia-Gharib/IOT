@@ -327,7 +327,7 @@ def parse_llm_decision(
     if not isinstance(data_val, dict):
         data_val = {}
 
-    if domain_val == "number":
+    if domain_val in ("number", "input_number"):
         service_val = "set_value"
         if "temperature" in data_val and "value" not in data_val:
             data_val["value"] = data_val.pop("temperature")

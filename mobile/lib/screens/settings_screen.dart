@@ -4,6 +4,8 @@ import '../services/native_audio_bridge.dart';
 import '../services/storage_service.dart';
 import '../models/auth_user.dart';
 import '../models/connection_mode.dart';
+import '../widgets/ping_test_panel.dart';
+import 'admin_webview_screen.dart';
 import 'login_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -17,9 +19,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _localUrlController = TextEditingController();
   final _remoteUrlController = TextEditingController();
   final _conn = ConnectionService();
+  final _nativeAudio = NativeAudioBridge();
 
   String _connectionMode = StorageService.modeAuto;
   bool _wakeWordEnabled = true;
+  bool _showTranscriptText = true;
+  bool _hasOverlayPerm = false;
+  bool _ignoringBatteryOpt = true;
   AuthUser? _user;
   bool _isTesting = false;
   String? _testResult;
@@ -40,6 +46,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final remote = await StorageService.getRemoteUrl();
     final mode = await StorageService.getConnectionMode();
     final wakeWord = await StorageService.getWakeWordEnabled();
+    final showText = await StorageService.getShowTranscriptText();
+    final overlayPerm = await _nativeAudio.hasOverlayPermission();
+    final batteryOk = await _nativeAudio.isIgnoringBatteryOptimizations();
     final u = await StorageService.getUser();
 
     if (mounted) {
@@ -48,6 +57,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _remoteUrlController.text = remote;
         _connectionMode = mode;
         _wakeWordEnabled = wakeWord;
+        _showTranscriptText = showText;
+        _hasOverlayPerm = overlayPerm;
+        _ignoringBatteryOpt = batteryOk;
         _user = u;
       });
     }
@@ -60,9 +72,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
+  static bool _isValidHttpUrl(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
   Future<void> _saveSettings() async {
     final local = ConnectionService.sanitizeUrl(_localUrlController.text);
     final remote = ConnectionService.sanitizeUrl(_remoteUrlController.text);
+    if ((local.isNotEmpty && !_isValidHttpUrl(local)) ||
+        (remote.isNotEmpty && !_isValidHttpUrl(remote))) {
+      setState(() {
+        _testResult = '❌ لطفاً آدرس معتبر با فرمت http:// یا https:// وارد کنید.';
+      });
+      return;
+    }
     _localUrlController.text = local;
     _remoteUrlController.text = remote;
     await StorageService.setLocalUrl(local);
@@ -155,25 +181,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _remoteTestResult = null;
     });
 
-    final updated = await _conn.refreshRemoteUrlFromDiscovery(timeout: const Duration(seconds: 3));
+    final res = await _conn.fetchRemoteUrlFromDiscovery(timeout: const Duration(seconds: 6));
     if (!mounted) return;
 
-    if (updated != null && updated.isNotEmpty) {
-      _remoteUrlController.text = updated;
+    if (res.success && res.url != null && res.url!.isNotEmpty) {
+      _remoteUrlController.text = res.url!;
       setState(() {
         _isTestingRemote = false;
         _remoteTestResult = RemoteTestResult(
           success: true,
-          message: '✅ آدرس جدید از دیسکاوری دریافت و جایگزین شد:\n$updated',
-          statusCode: 200,
+          message: '✅ ${res.message}\n${res.url!}',
+          statusCode: res.statusCode ?? 200,
         );
       });
     } else {
       setState(() {
         _isTestingRemote = false;
-        _remoteTestResult = const RemoteTestResult(
+        _remoteTestResult = RemoteTestResult(
           success: false,
-          message: '❌ عدم دریافت پاسخ از هاست دیسکاوری (ava-gateway.php)',
+          message: '❌ ${res.message}',
+          statusCode: res.statusCode,
         );
       });
     }
@@ -222,12 +249,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _getModeDescription() {
     switch (_connectionMode) {
       case StorageService.modeOffline:
-        return 'حالت فقط آفلاین (Offline): کل سیستم منحصراً روی آدرس هات‌اسپات محلی (192.168.137.1) قفل است و هیچ درخواستی به اینترنت یا کلودفلر ارسال نمی‌شود.';
+        return 'حالت فقط آفلاین (Offline): با کشف خودکار (UDP + اسکن /24 وای‌فای/هات‌اسپات + 192.168.137.1) مستقیماً به سرور محلی متصل می‌شود و ترافیکی به اینترنت نمی‌فرستد.';
       case StorageService.modeOnline:
-        return 'حالت فقط آنلاین (Online): کل سیستم منحصراً روی آدرس کلودفلر قفل است و آدرس هات‌اسپات محلی بررسی یا تست نخواهد شد.';
+        return 'حالت فقط آنلاین (Online): کل سیستم منحصراً روی آدرس کلودفلر قفل است و شبکه محلی بررسی نمی‌شود.';
       case StorageService.modeAuto:
       default:
-        return 'حالت خودکار (Auto): سیستم ابتدا هات‌اسپات محلی (192.168.137.1) را تست می‌کند؛ در صورت عدم پاسخ به آدرس کلودفلر سوییچ خواهد کرد.';
+        return 'حالت خودکار (Auto): سیستم ابتدا سرور محلی روی وای‌فای یا هات‌اسپات مشترک را خودکار پیدا و تست می‌کند؛ در صورت عدم دسترسی به آدرس کلودفلر سوییچ خواهد کرد.';
     }
   }
 
@@ -307,7 +334,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text('فقط آفلاین (Offline)', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold)),
-                        Text('منحصراً روی هات‌اسپات 192.168.137.1', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
+                        Text('کشف خودکار روی وای‌فای / هات‌اسپات محلی', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
                       ],
                     ),
                   ),
@@ -455,6 +482,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 20),
               ],
+
+              // Live Health Ping Panel (moved from MainScreen)
+              const PingTestPanel(),
+              const SizedBox(height: 16),
+
+              // Active Endpoint Diagnostics
+              ValueListenableBuilder<ConnectionMode>(
+                valueListenable: _conn.modeNotifier,
+                builder: (context, connMode, _) {
+                  return Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFF334155)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(connMode.icon, color: connMode.color, size: 16),
+                            const SizedBox(width: 8),
+                            Text(
+                              connMode.persianLabel,
+                              style: TextStyle(
+                                color: connMode.color,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'آدرس فعال فعلی: ${_conn.activeBaseUrl}',
+                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                        ),
+                        if (_user != null)
+                          Text(
+                            'شناسه خانه: ${_user!.houseId} · مسیر: ${_conn.lastRouteNotifier.value ?? "—"} (${_conn.lastConnectMsNotifier.value ?? 0} ms)',
+                            style: const TextStyle(color: Color(0xFF64748B), fontSize: 10),
+                          ),
+                        ValueListenableBuilder<String?>(
+                          valueListenable: _conn.lastNetworkLogNotifier,
+                          builder: (context, lastLog, _) {
+                            if (lastLog == null || lastLog.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                lastLog,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
 
               // Network URLs Card
               Container(
@@ -753,6 +846,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 16),
 
+              if (_user?.role.toLowerCase() == 'admin') ...[
+                // Admin WebView Panel button (opens /admin on active local or remote base URL)
+                ElevatedButton.icon(
+                  onPressed: () async {
+                    final nav = Navigator.of(context);
+                    final baseUrl = await _conn.resolveBaseUrlForRequest();
+                    if (!mounted) return;
+                    await nav.push(
+                      MaterialPageRoute(
+                        builder: (_) => AdminWebViewScreen(baseUrl: baseUrl),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.admin_panel_settings_rounded, size: 20),
+                  label: const Text(
+                    'مدیریت (باز کردن پنل وب /admin)',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1D4ED8),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
+
               // Wake-Word (ava) Toggle Card
               Container(
                 decoration: BoxDecoration(
@@ -767,6 +888,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _wakeWordEnabled = val;
                     });
                     await StorageService.setWakeWordEnabled(val);
+                    if (!val) {
+                      await _nativeAudio.stopWakeWord();
+                    }
                   },
                   activeColor: const Color(0xFF10B981),
                   contentPadding:
@@ -776,7 +900,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     color: Color(0xFF10B981),
                   ),
                   title: const Text(
-                    'بیدارباش صوتی (ava)',
+                    'شنود پس‌زمینه (بیدارباش صوتی «هی آوا»)',
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 14,
@@ -784,13 +908,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: const Text(
-                    'شنود سبک بومی برای کلمه «ava / آوا»؛ میکروفون در زمان سکوت روی سرور بسته می‌ماند تا مصرف توکن نداشته باشد.',
+                    'در حالت خاموش، سرویس پس‌زمینه و میکروفون کاملاً متوقف می‌شوند و مصرف باتری صفر است. در حالت روشن، صدا فقط پس از گفتن «هی آوا» ارسال می‌شود.',
                     style: TextStyle(
                       color: Color(0xFF94A3B8),
                       fontSize: 11,
                       height: 1.4,
                     ),
                   ),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // Show Transcript Toggle + Overlay & Battery Permissions
+              Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFF334155)),
+                ),
+                child: Column(
+                  children: [
+                    SwitchListTile(
+                      value: _showTranscriptText,
+                      onChanged: (val) async {
+                        setState(() => _showTranscriptText = val);
+                        await StorageService.setShowTranscriptText(val);
+                        await _nativeAudio.syncOverlayTextVisibility(val);
+                      },
+                      activeColor: const Color(0xFF38BDF8),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      secondary: const Icon(Icons.subtitles_outlined, color: Color(0xFF38BDF8)),
+                      title: const Text(
+                        'نمایش متن مکالمه',
+                        style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold),
+                      ),
+                      subtitle: const Text(
+                        'نمایش یا پنهان‌کردن متن صحبت شما و پاسخ آوا در صفحه اصلی و پنجره پاپ‌آپ.',
+                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                      ),
+                    ),
+                    const Divider(height: 1, color: Color(0xFF334155)),
+                    ListTile(
+                      leading: Icon(
+                        Icons.layers_outlined,
+                        color: _hasOverlayPerm ? const Color(0xFF10B981) : const Color(0xFFF59E0B),
+                      ),
+                      title: const Text(
+                        'پنجره پاپ‌آپ دستیار (روی سایر برنامه‌ها)',
+                        style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        _hasOverlayPerm
+                            ? 'مجوز فعال است — با گفتن «هی آوا» در زمان بسته بودن اپ نمایش داده می‌شود.'
+                            : 'برای نمایش کارت پاپ‌آپ دستیار وقتی اپ بسته است، این مجوز را فعال کنید.',
+                        style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () async {
+                          await _nativeAudio.requestOverlayPermission();
+                          await Future.delayed(const Duration(milliseconds: 500));
+                          await _loadSettings();
+                        },
+                        child: Text(_hasOverlayPerm ? 'بررسی' : 'فعال‌سازی'),
+                      ),
+                    ),
+                    const Divider(height: 1, color: Color(0xFF334155)),
+                    ListTile(
+                      leading: Icon(
+                        Icons.battery_saver_outlined,
+                        color: _ignoringBatteryOpt ? const Color(0xFF10B981) : const Color(0xFFF59E0B),
+                      ),
+                      title: const Text(
+                        'بهینه‌سازی باتری (بیدارباش دائمی)',
+                        style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        _ignoringBatteryOpt
+                            ? 'اپ از محدودیت باتری معاف است.'
+                            : 'برای جلوگیری از قطع شدن شنود توسط سیستم‌عامل، معافیت باتری را تایید کنید.',
+                        style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                      ),
+                      trailing: TextButton(
+                        onPressed: () async {
+                          await _nativeAudio.requestIgnoreBatteryOptimizations();
+                          await Future.delayed(const Duration(milliseconds: 500));
+                          await _loadSettings();
+                        },
+                        child: Text(_ignoringBatteryOpt ? 'فعال' : 'تنظیم'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 24),
@@ -813,7 +1020,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               // Version info footer
               const Center(
                 child: Text(
-                  'AVA 12 · نسخه 2.0.12+12',
+                  'AVA 12 · نسخه 2.0.15+15',
                   style: TextStyle(
                     color: Color(0xFF64748B),
                     fontSize: 12,

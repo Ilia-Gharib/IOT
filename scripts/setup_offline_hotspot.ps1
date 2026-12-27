@@ -189,20 +189,25 @@ if ($needConfig) {
 Set-Service -Name icssvc -StartupType Manual -ErrorAction SilentlyContinue
 Start-Service -Name icssvc -ErrorAction SilentlyContinue
 
-# 3. Configure Windows Firewall Rule for Port TCP 8000
+# 3. Configure Windows Firewall Rules for Port TCP 8000 and UDP 8001
 Write-Host "`n==========================================================" -ForegroundColor Cyan
-Write-Host " [3/3] Configuring Windows Firewall for Port TCP 8000...   " -ForegroundColor Cyan
+Write-Host " [3/3] Configuring Firewall (TCP 8000 & UDP 8001)...      " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-$firewallRuleName = "IOT_Server_Port_8000"
-$existingRule = Get-NetFirewallRule -Name $firewallRuleName -ErrorAction SilentlyContinue
+$fwRules = @(
+    @{ Name = "IOT_Server_Port_8000"; DisplayName = "IOT Server (TCP 8000)"; Protocol = "TCP"; Port = 8000 },
+    @{ Name = "IOT_Server_Discovery_UDP_8001"; DisplayName = "IOT Server Discovery (UDP 8001)"; Protocol = "UDP"; Port = 8001 }
+)
 
-if ($existingRule) {
-    Set-NetFirewallRule -Name $firewallRuleName -DisplayName "IOT Server (TCP 8000)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8000 -Profile Domain,Private,Public -Enabled True
-    Write-Host "[✓] Existing Firewall Rule '$firewallRuleName' updated for Domain, Private, and Public profiles." -ForegroundColor Green
-} else {
-    New-NetFirewallRule -Name $firewallRuleName -DisplayName "IOT Server (TCP 8000)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8000 -Profile Domain,Private,Public -Enabled True | Out-Null
-    Write-Host "[✓] Inbound Firewall Rule created: Port TCP 8000 allowed for Domain, Private, and Public profiles." -ForegroundColor Green
+foreach ($fw in $fwRules) {
+    $existingRule = Get-NetFirewallRule -Name $fw.Name -ErrorAction SilentlyContinue
+    if ($existingRule) {
+        Set-NetFirewallRule -Name $fw.Name -DisplayName $fw.DisplayName -Direction Inbound -Action Allow -Protocol $fw.Protocol -LocalPort $fw.Port -RemoteAddress LocalSubnet -Profile Any -Enabled True
+        Write-Host "[✓] Existing Firewall Rule '$($fw.Name)' updated for LocalSubnet." -ForegroundColor Green
+    } else {
+        New-NetFirewallRule -Name $fw.Name -DisplayName $fw.DisplayName -Direction Inbound -Action Allow -Protocol $fw.Protocol -LocalPort $fw.Port -RemoteAddress LocalSubnet -Profile Any -Enabled True | Out-Null
+        Write-Host "[✓] Inbound Firewall Rule created: Port $($fw.Protocol) $($fw.Port) allowed for LocalSubnet." -ForegroundColor Green
+    }
 }
 
 Write-Host "`n==========================================================" -ForegroundColor Green
@@ -211,6 +216,6 @@ Write-Host "     - Adapter: $($adapter.Name) ($($adapter.InterfaceDescription))"
 Write-Host "     - IP Address: 10.254.254.1" -ForegroundColor White
 Write-Host "     - Subnet Mask: 255.255.255.0 (/24)" -ForegroundColor White
 Write-Host "     - Default Gateway: 10.254.254.1" -ForegroundColor White
-Write-Host "     - Firewall: TCP Port 8000 Allowed (Domain/Private/Public)" -ForegroundColor White
+Write-Host "     - Firewall: TCP 8000 & UDP 8001 Allowed (Domain/Private/Public)" -ForegroundColor White
 Write-Host "     - Windows Mobile Hotspot is now ready to toggle ON offline!" -ForegroundColor White
 Write-Host "==========================================================" -ForegroundColor Green

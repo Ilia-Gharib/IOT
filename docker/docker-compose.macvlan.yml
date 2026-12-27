@@ -1,0 +1,47 @@
+services:
+  ha-floor1:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: ava-ha-floor1
+    restart: unless-stopped
+    hostname: ha-floor1
+    networks:
+      net_floor1:
+        ipv4_address: 192.168.1.241
+    volumes:
+      - ./ha-floor1:/config
+    environment:
+      - TZ=Asia/Tehran
+      - AVA_HOUSE_ID=floor1
+
+  ha-floor2:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: ava-ha-floor2
+    restart: unless-stopped
+    hostname: ha-floor2
+    networks:
+      net_floor2:
+        ipv4_address: 192.168.1.242
+    volumes:
+      - ./ha-floor2:/config
+    environment:
+      - TZ=Asia/Tehran
+      - AVA_HOUSE_ID=floor2
+
+
+networks:
+  net_floor1:
+    driver: macvlan
+    driver_opts:
+      parent: eth0.10
+    ipam:
+      config:
+        - subnet: 192.168.1.0/24
+          gateway: 192.168.1.1
+  net_floor2:
+    driver: macvlan
+    driver_opts:
+      parent: eth0.20
+    ipam:
+      config:
+        - subnet: 192.168.1.0/24
+          gateway: 192.168.1.1

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  راهنمای مجوزهای شبکه محلی (Local Network) و mDNS برای نسخه iOS (فایل ios/Runner/Info.plist)
+  پس از اجرای `flutter create --platforms=ios .` کلیدهای زیر را در Info.plist قرار دهید.
+-->
+<plist version="1.0">
+<dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>آوا برای پیدا کردن و اتصال مستقیم به سیستم کنترل هوشمند ساختمان روی شبکه Wi-Fi داخلی (بدون نیاز به اینترنت) به دسترسی شبکه محلی نیاز دارد.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_ava-gateway._tcp</string>
+        <string>_http._tcp</string>
+    </array>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

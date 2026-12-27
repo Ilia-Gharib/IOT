@@ -39,6 +39,10 @@ def ensure_offline_hotspot() -> None:
     if sys.platform != "win32":
         return
 
+    if is_hotspot_ip_active():
+        print("[HOTSPOT] [✓] Ava-IoT Offline Hotspot already active on http://192.168.137.1:8000", flush=True)
+        return
+
     script_path = BASE_DIR / "scripts" / "start_offline_hotspot.ps1"
     if not script_path.exists():
         return
@@ -82,6 +86,7 @@ class CloudflareTunnelSupervisor:
         self.target_host = target_host
         self.target_url = f"http://{target_host}:{port}"
         self.token = os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
+        self.public_url = os.getenv("CLOUDFLARE_PUBLIC_URL", "").strip().rstrip("/")
         self.discovery_url = os.getenv("AVA_DISCOVERY_URL", "").strip()
         self.discovery_key = os.getenv("AVA_DISCOVERY_KEY", "").strip()
         self.url_file = BASE_DIR / "scripts" / "tunnel_url.txt"
@@ -102,20 +107,49 @@ class CloudflareTunnelSupervisor:
         self._heartbeat_thread.start()
 
     def _heartbeat_loop(self) -> None:
-        """Sends periodic lightweight health checks every 20s to keep backend server warm and responsive."""
+        """Sends periodic lightweight health checks every 20s and recycles tunnel on HTTP 530/404."""
         if self._stop_event.wait(timeout=10.0):
             return
 
+        direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         while not self._stop_event.is_set():
             try:
                 req = urllib.request.Request(
                     f"{self.target_url}/health",
                     headers={"User-Agent": "CloudflareTunnelHeartbeat/1.0"},
                 )
-                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                with direct_opener.open(req, timeout=3.0) as resp:
                     pass
             except Exception:
                 pass
+
+            # Check public Cloudflare edge for HTTP 530/404/502 (only recycle on explicit HTTP edge errors)
+            if self.current_url and self._process and self._process.poll() is None:
+                import urllib.error
+
+                pub_health = f"{self.current_url}/api/health"
+                for opener in (direct_opener, urllib.request.build_opener()):
+                    try:
+                        req = urllib.request.Request(
+                            pub_health,
+                            headers={"User-Agent": "CloudflareEdgeWatchdog/1.0"},
+                        )
+                        with opener.open(req, timeout=4.0) as resp:
+                            if resp.status == 200:
+                                break
+                    except urllib.error.HTTPError as http_err:
+                        if http_err.code in (530, 502, 503, 404):
+                            print(
+                                f"[TUNNEL] [!] Public edge returned HTTP {http_err.code}; recycling tunnel immediately...",
+                                flush=True,
+                            )
+                            try:
+                                self._process.terminate()
+                            except Exception:
+                                pass
+                        break
+                    except Exception:
+                        continue
 
             if self._stop_event.wait(timeout=20.0):
                 break
@@ -140,6 +174,8 @@ class CloudflareTunnelSupervisor:
             os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\Cloudflare.cloudflared_Microsoft.Winget.Source_8wekyb3d8bbwe\cloudflared.exe"),
         ]
         for candidate in candidates:
+            if candidate != "cloudflared" and not Path(candidate).exists():
+                continue
             try:
                 out = subprocess.run(
                     [candidate, "--version"],
@@ -174,70 +210,9 @@ class CloudflareTunnelSupervisor:
             if time.time() - start > timeout:
                 print(f"[TUNNEL] Warning: Backend server health check timed out after {timeout}s.", flush=True)
                 return False
-            time.sleep(1.0)
+            if self._stop_event.wait(timeout=1.0):
+                return False
         return False
-
-    def _get_local_candidate_ips(self) -> list[str]:
-        ips: list[str] = []
-        try:
-            host = socket.gethostname()
-            for info in socket.getaddrinfo(host, None, socket.AF_INET):
-                ip = info[4][0]
-                if ip.startswith(("127.", "10.254.", "172.23.", "172.24.", "169.254.")):
-                    continue
-                if ip not in ips:
-                    ips.append(ip)
-        except Exception:
-            pass
-        return ips
-
-    def _provision_quick_tunnel(self, source_ip: str | None = None) -> tuple[str | None, str | None]:
-        import http.client
-
-        class BoundHandler(urllib.request.HTTPSHandler):
-            def https_open(self, req):
-                return self.do_open(
-                    lambda host, timeout=10: http.client.HTTPSConnection(
-                        host, timeout=timeout, source_address=(source_ip, 0) if source_ip else None
-                    ),
-                    req,
-                )
-
-        opener = urllib.request.build_opener(BoundHandler) if source_ip else urllib.request.build_opener()
-        req = urllib.request.Request(
-            "https://api.trycloudflare.com/tunnel",
-            data=b"",
-            method="POST",
-            headers={"User-Agent": "cloudflared/2026.11.0"},
-        )
-        try:
-            with opener.open(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                if data.get("success"):
-                    res = data["result"]
-                    hostname = res.get("hostname")
-                    token_dict = {"a": res["account_tag"], "t": res["id"], "s": res["secret"]}
-                    token = base64.b64encode(json.dumps(token_dict).encode("utf-8")).decode("utf-8")
-                    return hostname, token
-        except Exception:
-            pass
-        return None, None
-
-    def _obtain_resilient_tunnel(self) -> tuple[str | None, str | None]:
-        # Try default route first, then physical network interfaces to bypass rate limiting (429)
-        candidates = [None] + self._get_local_candidate_ips()
-        for ip in candidates:
-            if self._stop_event.is_set():
-                break
-            try:
-                hostname, token = self._provision_quick_tunnel(ip)
-                if hostname and token:
-                    bind_label = f"bind={ip}" if ip else "default route"
-                    print(f"[TUNNEL] Quick tunnel successfully provisioned via {bind_label} -> {hostname}", flush=True)
-                    return hostname, token
-            except Exception:
-                continue
-        return None, None
 
     def _print_banner(self, url: str) -> None:
         banner = f"""
@@ -269,12 +244,13 @@ class CloudflareTunnelSupervisor:
                         return True
             except Exception:
                 pass
-            time.sleep(delay)
+            if self._stop_event.wait(timeout=delay):
+                return False
         print(f"[TUNNEL] [i] Notice: Public health check at {health_url} did not respond directly. This is expected on domestic networks in Iran due to trycloudflare.com filtering; Discovery Gateway registration remains active and valid.", flush=True)
         return False
 
     def _sync_to_discovery(self, url: str) -> bool:
-        """Sends POST request with X-AVA-Key to AVA_DISCOVERY_URL to register latest tunnel URL."""
+        """Sends POST request with X-AVA-Key to AVA_DISCOVERY_URL (proxy-resilient with retries)."""
         disc_url = os.getenv("AVA_DISCOVERY_URL", "").strip() or self.discovery_url
         disc_key = os.getenv("AVA_DISCOVERY_KEY", "").strip() or self.discovery_key
 
@@ -283,29 +259,37 @@ class CloudflareTunnelSupervisor:
             return False
 
         print(f"[TUNNEL] Syncing active tunnel URL ({url}) to Discovery Gateway ({disc_url})...", flush=True)
-        for attempt in range(1, 4):
-            try:
-                payload = json.dumps({"url": url}).encode("utf-8")
-                req = urllib.request.Request(
-                    disc_url,
-                    data=payload,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-AVA-Key": disc_key,
-                        "User-Agent": "AvaDiscoveryClient/1.0",
-                    },
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
-                    resp_data = resp.read().decode("utf-8")
-                    if resp.status == 200:
-                        print(f"[TUNNEL] [✓] Successfully registered tunnel on Discovery Gateway! Response: {resp_data.strip()}", flush=True)
-                        return True
-                    else:
-                        print(f"[TUNNEL] [!] Discovery Gateway returned HTTP {resp.status}: {resp_data.strip()}", flush=True)
-            except Exception as exc:
-                print(f"[TUNNEL] [!] Attempt {attempt}/3 - Discovery Gateway sync error: {exc}", flush=True)
-                time.sleep(2.0)
+        openers = [
+            ("direct", urllib.request.build_opener(urllib.request.ProxyHandler({}))),
+            ("default", urllib.request.build_opener()),
+        ]
+        for attempt in range(1, 6):
+            payload = json.dumps({"url": url}).encode("utf-8")
+            for mode_name, opener in openers:
+                try:
+                    req = urllib.request.Request(
+                        disc_url,
+                        data=payload,
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-AVA-Key": disc_key,
+                            "User-Agent": "AvaDiscoveryClient/1.0",
+                        },
+                        method="POST",
+                    )
+                    with opener.open(req, timeout=10.0) as resp:
+                        resp_data = resp.read().decode("utf-8")
+                        if resp.status == 200:
+                            print(
+                                f"[TUNNEL] [✓] Registered on Discovery Gateway ({mode_name}, attempt {attempt}): {resp_data.strip()}",
+                                flush=True,
+                            )
+                            return True
+                        print(f"[TUNNEL] [!] Discovery Gateway ({mode_name}) HTTP {resp.status}: {resp_data.strip()}", flush=True)
+                except Exception as exc:
+                    print(f"[TUNNEL] [!] Attempt {attempt}/5 ({mode_name}) - Discovery sync error: {exc}", flush=True)
+            if self._stop_event.wait(timeout=2.0):
+                return False
         return False
 
     def _trigger_discovery_sync(self, reason: str = "") -> None:
@@ -348,9 +332,11 @@ class CloudflareTunnelSupervisor:
 
         while not self._stop_event.is_set():
             token = os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
-            hostname = None
+            public_url = os.getenv("CLOUDFLARE_PUBLIC_URL", "").strip().rstrip("/") or self.public_url
+            proc_env = os.environ.copy()
 
             if token and len(token) > 10 and not token.startswith("#"):
+                proc_env["TUNNEL_TOKEN"] = token
                 cmd = [
                     cf_bin,
                     "tunnel",
@@ -360,12 +346,15 @@ class CloudflareTunnelSupervisor:
                     "--protocol",
                     "http2",
                     "run",
-                    "--token",
-                    token,
-                    "--url",
-                    self.target_url,
                 ]
+                if public_url.startswith("https://"):
+                    self.current_url = public_url
+                    try:
+                        self.url_file.write_text(self.current_url, encoding="utf-8")
+                    except Exception:
+                        pass
             else:
+                proc_env.pop("TUNNEL_TOKEN", None)
                 cmd = [
                     cf_bin,
                     "tunnel",
@@ -384,11 +373,12 @@ class CloudflareTunnelSupervisor:
                     cmd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
+                    env=proc_env,
                     text=True,
                     bufsize=1,
                 )
 
-                found_url = bool(hostname or (token and not token.startswith("#")))
+                found_url = bool(token and not token.startswith("#"))
                 recent_lines: list[str] = []
                 assert self._process.stdout is not None
                 for raw_line in iter(self._process.stdout.readline, ""):
@@ -424,9 +414,16 @@ class CloudflareTunnelSupervisor:
                     if ("registered tunnel connection" in line_lower or "registered connection" in line_lower) and self.current_url:
                         self._trigger_discovery_sync("Registered tunnel connection confirmed")
 
-                    # Auto-recover if Cloudflare edge expires the session or rejects the tunnel
-                    if "unauthorized: tunnel not found" in line_lower:
-                        print("[TUNNEL] Detected expired Quick Tunnel on Cloudflare edge. Recycling cloudflared for a new tunnel...", flush=True)
+                    # Auto-recover if Cloudflare edge expires the session or returns 530/429
+                    if (
+                        "unauthorized: tunnel not found" in line_lower
+                        or "register tunnel error" in line_lower
+                        or "control stream encountered an error" in line_lower
+                        or ("530" in line_lower and "error" in line_lower)
+                    ):
+                        print("[TUNNEL] Detected dead/530 Quick Tunnel on Cloudflare edge. Recycling cloudflared...", flush=True)
+                        with self._sync_lock:
+                            self._synced_url = None
                         try:
                             self._process.terminate()
                         except Exception:
@@ -444,13 +441,17 @@ class CloudflareTunnelSupervisor:
                     for diag in recent_lines[-8:]:
                         print(f"  | {diag}", flush=True)
 
-                print("[TUNNEL] Re-establishing tunnel in 5s...", flush=True)
-                time.sleep(5)
+                is_rate_limited = any("429" in l or "tunnelstore request failed" in l.lower() for l in recent_lines)
+                wait_sec = 20 if is_rate_limited else 5
+                print(f"[TUNNEL] Re-establishing tunnel in {wait_sec}s...", flush=True)
+                if self._stop_event.wait(timeout=wait_sec):
+                    break
             except Exception as exc:
                 if self._stop_event.is_set():
                     break
                 print(f"[TUNNEL] Error during tunnel execution: {exc}. Retrying in 5s...", flush=True)
-                time.sleep(5)
+                if self._stop_event.wait(timeout=5):
+                    break
 
 
 def create_dual_stack_socket(host: str, port: int) -> socket.socket:
