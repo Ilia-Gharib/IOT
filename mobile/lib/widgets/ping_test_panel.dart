@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/connection_service.dart';
+import '../theme/ava_colors.dart';
+import '../theme/ava_theme.dart';
 
 class PingTestPanel extends StatefulWidget {
   const PingTestPanel({super.key});
@@ -56,53 +58,51 @@ class _PingTestPanelState extends State<PingTestPanel> {
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF334155)),
+        color: AvaColors.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AvaColors.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const Row(
             children: [
-              Icon(Icons.network_ping_rounded, color: Color(0xFF38BDF8), size: 16),
+              Icon(Icons.network_ping_rounded, color: AvaColors.orange, size: 17),
               SizedBox(width: 8),
               Text(
                 'تست زنده اتصال و پینگ (Health Ping)',
                 style: TextStyle(
-                  color: Color(0xFFE2E8F0),
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
+                  fontFamily: AvaTheme.fontFamily,
+                  color: AvaColors.textPrimary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Row(
             children: [
-              // 1. Offline Ping Button
               Expanded(
                 child: _buildPingButton(
-                  title: 'تست آفلاین (وای‌فای محلی)',
+                  title: 'آفلاین (وای‌فای محلی)',
                   subtext: _offlineResult?.testedUrl ?? 'LAN / Hotspot',
-                  icon: Icons.wifi,
-                  activeColor: const Color(0xFF10B981),
+                  icon: Icons.wifi_rounded,
+                  activeColor: AvaColors.green,
                   isLoading: _isTestingOffline,
                   result: _offlineResult,
                   onTap: _isTestingOffline ? null : _testOffline,
                 ),
               ),
               const SizedBox(width: 8),
-              // 2. Online Ping Button
               Expanded(
                 child: _buildPingButton(
-                  title: 'تست آنلاین (کلادفلر)',
+                  title: 'آنلاین (کلودفلر)',
                   subtext: _onlineResult?.testedUrl ?? 'Cloudflare Tunnel',
-                  icon: Icons.public,
-                  activeColor: const Color(0xFF3B82F6),
+                  icon: Icons.public_rounded,
+                  activeColor: AvaColors.cyan,
                   isLoading: _isTestingOnline,
                   result: _onlineResult,
                   onTap: _isTestingOnline ? null : _testOnline,
@@ -111,21 +111,29 @@ class _PingTestPanelState extends State<PingTestPanel> {
             ],
           ),
           if (_offlineResult != null || _onlineResult != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             if (_offlineResult != null)
               Text(
                 'آفلاین (${_offlineResult!.testedUrl ?? "LAN"}): ${_offlineResult!.message}',
                 style: TextStyle(
-                  color: _offlineResult!.success ? const Color(0xFF10B981) : const Color(0xFFEF4444),
-                  fontSize: 10,
+                  fontFamily: AvaTheme.fontFamily,
+                  color: _offlineResult!.success
+                      ? AvaColors.green
+                      : AvaColors.red,
+                  fontSize: 10.5,
+                  fontFeatures: AvaTheme.tabularNumbers,
                 ),
               ),
             if (_onlineResult != null)
               Text(
                 'آنلاین (${_onlineResult!.testedUrl ?? "Cloud"}): ${_onlineResult!.message}${_onlineResult!.details != null ? " | ${_onlineResult!.details}" : ""}',
                 style: TextStyle(
-                  color: _onlineResult!.success ? const Color(0xFF38BDF8) : const Color(0xFFEF4444),
-                  fontSize: 10,
+                  fontFamily: AvaTheme.fontFamily,
+                  color: _onlineResult!.success
+                      ? AvaColors.cyan
+                      : AvaColors.red,
+                  fontSize: 10.5,
+                  fontFeatures: AvaTheme.tabularNumbers,
                 ),
               ),
           ],
@@ -145,17 +153,16 @@ class _PingTestPanelState extends State<PingTestPanel> {
   }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(14),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         decoration: BoxDecoration(
-          color: activeColor.withOpacity(0.08),
-          borderRadius: BorderRadius.circular(10),
+          color: AvaColors.backgroundDeep,
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: result == null
-                ? activeColor.withOpacity(0.3)
-                : (result.success ? const Color(0xFF10B981) : const Color(0xFFEF4444)),
-            width: 1,
+                ? activeColor.withValues(alpha: 0.35)
+                : (result.success ? AvaColors.green : AvaColors.red),
           ),
         ),
         child: Column(
@@ -164,7 +171,7 @@ class _PingTestPanelState extends State<PingTestPanel> {
           children: [
             Row(
               children: [
-                Icon(icon, size: 14, color: activeColor),
+                Icon(icon, size: 15, color: activeColor),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
@@ -172,58 +179,72 @@ class _PingTestPanelState extends State<PingTestPanel> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
+                      fontFamily: AvaTheme.fontFamily,
                       color: activeColor,
                       fontSize: 11,
-                      fontWeight: FontWeight.bold,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 6),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  subtext,
-                  style: const TextStyle(
-                    color: Color(0xFF64748B),
-                    fontSize: 9,
+                Expanded(
+                  child: Text(
+                    subtext,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: AvaTheme.fontFamily,
+                      color: AvaColors.textMuted,
+                      fontSize: 9.5,
+                    ),
                   ),
                 ),
+                const SizedBox(width: 4),
                 if (isLoading)
                   SizedBox(
                     width: 12,
                     height: 12,
                     child: CircularProgressIndicator(
-                      strokeWidth: 1.5,
+                      strokeWidth: 1.6,
                       color: activeColor,
                     ),
                   )
                 else if (result != null)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: result.success
-                          ? const Color(0xFF10B981).withOpacity(0.2)
-                          : const Color(0xFFEF4444).withOpacity(0.2),
+                      color: (result.success ? AvaColors.green : AvaColors.red)
+                          .withValues(alpha: 0.18),
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          result.success ? Icons.check_circle : Icons.cancel,
+                          result.success
+                              ? Icons.check_circle_rounded
+                              : Icons.cancel_rounded,
                           size: 10,
-                          color: result.success ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+                          color: result.success
+                              ? AvaColors.green
+                              : AvaColors.red,
                         ),
                         const SizedBox(width: 3),
                         Text(
                           result.success ? '${result.latencyMs}ms' : 'قطع',
                           style: TextStyle(
-                            color: result.success ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+                            fontFamily: AvaTheme.fontFamily,
+                            color: result.success
+                                ? AvaColors.green
+                                : AvaColors.red,
                             fontSize: 10,
-                            fontWeight: FontWeight.bold,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: AvaTheme.tabularNumbers,
                           ),
                         ),
                       ],
@@ -231,10 +252,12 @@ class _PingTestPanelState extends State<PingTestPanel> {
                   )
                 else
                   Text(
-                    'لمس جهت تست',
+                    'تست',
                     style: TextStyle(
-                      color: activeColor.withOpacity(0.7),
-                      fontSize: 9,
+                      fontFamily: AvaTheme.fontFamily,
+                      color: activeColor.withValues(alpha: 0.8),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
               ],

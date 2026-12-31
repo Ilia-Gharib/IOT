@@ -28,11 +28,15 @@ import {
 } from 'lucide-react';
 import {
   CATEGORY_CHIPS,
+  INITIAL_AUTOMATIONS,
   INITIAL_DEVICES,
   INITIAL_ROOMS,
   INITIAL_SCENES,
+  INITIAL_SLEEP_SYNC,
 } from './data/mockData';
 import {
+  AppLockConfig,
+  AutomationItem,
   CardSpan,
   CategoryIconId,
   DeviceCategory,
@@ -41,12 +45,18 @@ import {
   RoomItem,
   SceneIconId,
   SceneItem,
+  SleepSyncConfig,
 } from './types/ava';
 import { RoomIcon } from './components/RoomIcon';
 import { DraggableBentoGrid } from './components/DraggableBentoGrid';
 import { RoomSettingsSheet } from './components/RoomSettingsSheet';
 import { BottomNav, NavTab } from './components/BottomNav';
 import { BottomSheet } from './components/ui/BottomSheet';
+import { AutomationScreen } from './components/AutomationScreen';
+import { AvaLiveOverlay } from './components/AvaLiveOverlay';
+import { SettingsScreen } from './components/SettingsScreen';
+import { AppLockOverlay } from './components/AppLockOverlay';
+import { DeviceDetailScreen } from './components/DeviceDetailScreen';
 
 const SPAN_CYCLE: CardSpan[] = ['2x1', '3x1', '4x1', '2x2'];
 
@@ -98,9 +108,35 @@ export const App: React.FC = () => {
   const [rooms, setRooms] = useState<RoomItem[]>(INITIAL_ROOMS);
   const [devices, setDevices] = useState<DeviceItem[]>(INITIAL_DEVICES);
   const [scenes, setScenes] = useState<SceneItem[]>(INITIAL_SCENES);
+  const [automations, setAutomations] =
+    useState<AutomationItem[]>(INITIAL_AUTOMATIONS);
+  const [sleepSync, setSleepSync] =
+    useState<SleepSyncConfig>(INITIAL_SLEEP_SYNC);
   const [activeCategory, setActiveCategory] = useState<DeviceCategory>('all');
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [editMode, setEditMode] = useState(false);
+
+  // AVA Live full-screen voice overlay
+  const [avaLiveOpen, setAvaLiveOpen] = useState(false);
+
+  // Settings & Profile screen + Mandatory App Lock state
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [appLock, setAppLock] = useState<AppLockConfig>({
+    isLocked: false,
+    pin: '1234',
+    biometricEnabled: true,
+    autoLockDelay: '1m',
+  });
+  const [micSensitivity, setMicSensitivity] = useState(72);
+  const [voiceCalibrated, setVoiceCalibrated] = useState(true);
+  const [securityAlertsEnabled, setSecurityAlertsEnabled] = useState(true);
+  const [backupSyncEnabled, setBackupSyncEnabled] = useState(true);
+
+  // Automation editor sheet
+  const [autoEditor, setAutoEditor] = useState<{
+    open: boolean;
+    id: string | null;
+  }>({ open: false, id: null });
 
   // Room Drag-to-Reorder (Pointer Events)
   const [draggingRoomId, setDraggingRoomId] = useState<string | null>(null);
@@ -108,8 +144,9 @@ export const App: React.FC = () => {
   const roomDragOriginY = useRef(0);
   const roomRefs = useRef<Record<string, HTMLElement | null>>({});
 
-  // Room detail navigation
+  // Room detail & device detail navigation
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
 
   // Quick "+" menu
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -136,6 +173,17 @@ export const App: React.FC = () => {
     [rooms, selectedRoomId]
   );
 
+  const selectedDevice = useMemo(
+    () => devices.find((d) => d.id === selectedDeviceId) ?? null,
+    [devices, selectedDeviceId]
+  );
+
+  const updateDevice = (id: string, patch: Partial<DeviceItem>) => {
+    setDevices((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, ...patch } : d))
+    );
+  };
+
   const visibleRooms = useMemo(
     () => [...rooms].sort((a, b) => a.order - b.order),
     [rooms]
@@ -148,6 +196,60 @@ export const App: React.FC = () => {
         activeCategory === 'all' ? true : d.category === activeCategory
       )
       .sort((a, b) => a.order - b.order);
+  };
+
+  const handleAvaCommand = (
+    cmd: string
+  ): { reply: string; action?: string } => {
+    const lower = cmd.toLowerCase();
+    if (
+      lower.includes('چراغ') ||
+      lower.includes('روشنایی') ||
+      lower.includes('light')
+    ) {
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.roomId === 'living-room' && d.category === 'lighting'
+            ? { ...d, isOn: true, subtitle: 'روشن · ۷۵٪' }
+            : d
+        )
+      );
+      return {
+        reply: 'چراغ‌های پذیرایی روشن شد.',
+        action: '✓ چراغ‌های پذیرایی روشن شدند',
+      };
+    }
+    if (
+      lower.includes('۲۲') ||
+      lower.includes('22') ||
+      lower.includes('کولر') ||
+      lower.includes('دما') ||
+      lower.includes('ac')
+    ) {
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.category === 'climate'
+            ? { ...d, isOn: true, subtitle: 'روشن · ۲۲°', valueBadge: '22°' }
+            : d
+        )
+      );
+      return {
+        reply: 'اسپلیت پذیرایی روی دمای ۲۲ درجه تنظیم شد.',
+        action: '✓ دمای پذیرایی → ۲۲°C',
+      };
+    }
+    if (lower.includes('شب') || lower.includes('night')) {
+      setScenes((prev) =>
+        prev.map((s) => (s.id === 'sc-night' ? { ...s, isOn: true } : s))
+      );
+      return {
+        reply: 'سناریوی شب بخیر فعال شد.',
+        action: '✓ سناریوی شب بخیر فعال شد',
+      };
+    }
+    return {
+      reply: 'انجام شد! وضعیت خانه هوشمند شما به‌روزرسانی شد.',
+    };
   };
 
   const toggleScene = (sceneId: string) => {
@@ -328,6 +430,54 @@ export const App: React.FC = () => {
     }
   };
 
+  if (selectedDevice) {
+    return (
+      <>
+        <DeviceDetailScreen
+          device={selectedDevice}
+          onBack={() => setSelectedDeviceId(null)}
+          onUpdate={updateDevice}
+        />
+        <AppLockOverlay
+          open={appLock.isLocked}
+          pin={appLock.pin}
+          biometricEnabled={appLock.biometricEnabled}
+          onUnlock={() => setAppLock((prev) => ({ ...prev, isLocked: false }))}
+        />
+      </>
+    );
+  }
+
+  if (settingsOpen) {
+    return (
+      <>
+        <SettingsScreen
+          roomsCount={rooms.length}
+          appLock={appLock}
+          micSensitivity={micSensitivity}
+          voiceCalibrated={voiceCalibrated}
+          securityAlertsEnabled={securityAlertsEnabled}
+          backupSyncEnabled={backupSyncEnabled}
+          onBack={() => setSettingsOpen(false)}
+          onUpdateAppLock={setAppLock}
+          onPreviewLockScreen={() =>
+            setAppLock((prev) => ({ ...prev, isLocked: true }))
+          }
+          onUpdateMicSensitivity={setMicSensitivity}
+          onCalibrateVoice={() => setVoiceCalibrated(true)}
+          onToggleSecurityAlerts={() => setSecurityAlertsEnabled((v) => !v)}
+          onToggleBackupSync={() => setBackupSyncEnabled((v) => !v)}
+        />
+        <AppLockOverlay
+          open={appLock.isLocked}
+          pin={appLock.pin}
+          biometricEnabled={appLock.biometricEnabled}
+          onUnlock={() => setAppLock((prev) => ({ ...prev, isLocked: false }))}
+        />
+      </>
+    );
+  }
+
   return (
     <div dir="rtl" className="relative min-h-screen bg-[#08090B] text-[#E3E2E7] pb-28">
 
@@ -432,15 +582,10 @@ export const App: React.FC = () => {
               devices={getRoomDevices(selectedRoom.id)}
               editMode={editMode}
               onToggleDevice={toggleDevice}
-              onOpenDevice={(d) =>
-                setInfoSheet({
-                  open: true,
-                  title: d.name,
-                  subtitle: 'صفحه جزئیات دستگاه در فازهای ۲ تا ۵ تکمیل می‌شود.',
-                })
-              }
+              onOpenDevice={(d) => setSelectedDeviceId(d.id)}
               onReorder={(ids) => reorderRoomDevices(selectedRoom.id, ids)}
               onCycleSpan={cycleDeviceSpan}
+              onPatchDevice={updateDevice}
             />
           </main>
         </>
@@ -455,12 +600,22 @@ export const App: React.FC = () => {
             <div className="mx-auto max-w-[460px] px-4 pt-2 pb-3">
               <div className="mb-3 flex items-center justify-between">
                 {/* Right (RTL start): Title */}
-                <h1 className="text-[26px] font-extrabold tracking-tight text-[#F5F5F7]">
+                <h1 className="whitespace-nowrap text-[24px] font-extrabold tracking-tight text-[#F5F5F7]">
                   {activeTab === 'home' ? 'خانه' : 'اتوماسیون'}
                 </h1>
 
-                {/* Left (RTL end): "+" button grouped right next to Profile icon */}
-                <div className="flex items-center gap-2.5">
+                {/* Left (RTL end): Contextual Action + Profile icon */}
+                <div className="flex shrink-0 items-center gap-2">
+                  {activeTab === 'automation' && (
+                    <button
+                      type="button"
+                      onClick={() => setAutoEditor({ open: true, id: null })}
+                      className="flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#FF8A00] px-3.5 text-[12px] font-bold text-black active:scale-95"
+                    >
+                      <Plus className="h-4 w-4 shrink-0" />
+                      <span>جدید</span>
+                    </button>
+                  )}
                   {activeTab === 'home' && (
                     <div className="relative">
                       <button
@@ -518,14 +673,7 @@ export const App: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() =>
-                      setInfoSheet({
-                        open: true,
-                        title: 'پروفایل و تنظیمات',
-                        subtitle:
-                          'قفل برنامه (PIN/بیومتریک) و تنظیمات در فاز ۶ فعال می‌شود.',
-                      })
-                    }
+                    onClick={() => setSettingsOpen(true)}
                     aria-label="پروفایل و تنظیمات"
                     className="flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.08] bg-[#141619] text-[#F5F5F7] transition-colors hover:border-[#FF8A00]/60 active:scale-95"
                   >
@@ -799,16 +947,10 @@ export const App: React.FC = () => {
                           devices={roomDevices}
                           editMode={editMode}
                           onToggleDevice={toggleDevice}
-                          onOpenDevice={(d) =>
-                            setInfoSheet({
-                              open: true,
-                              title: d.name,
-                              subtitle:
-                                'صفحه جزئیات دستگاه در فازهای ۲ تا ۵ تکمیل می‌شود.',
-                            })
-                          }
+                          onOpenDevice={(d) => setSelectedDeviceId(d.id)}
                           onReorder={(ids) => reorderRoomDevices(room.id, ids)}
                           onCycleSpan={cycleDeviceSpan}
+                          onPatchDevice={updateDevice}
                         />
                       </section>
                     );
@@ -816,12 +958,34 @@ export const App: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className="space-y-2 rounded-[20px] border border-white/[0.08] bg-[#141619] p-6 text-center">
-                <h2 className="text-[16px] font-bold">اتوماسیون‌ها و سناریوها</h2>
-                <p className="text-[13px] text-[#9A9AA6]">
-                  تب کامل اتوماسیون در فاز ۶ پیاده‌سازی خواهد شد.
-                </p>
-              </div>
+              <AutomationScreen
+                automations={automations}
+                sleepSync={sleepSync}
+                devices={devices}
+                onToggleAutomation={(id) =>
+                  setAutomations((prev) =>
+                    prev.map((a) =>
+                      a.id === id ? { ...a, enabled: !a.enabled } : a
+                    )
+                  )
+                }
+                onSaveAutomation={(item) =>
+                  setAutomations((prev) => {
+                    const exists = prev.some((a) => a.id === item.id);
+                    return exists
+                      ? prev.map((a) => (a.id === item.id ? item : a))
+                      : [...prev, item];
+                  })
+                }
+                onDeleteAutomation={(id) =>
+                  setAutomations((prev) => prev.filter((a) => a.id !== id))
+                }
+                onUpdateSleepSync={setSleepSync}
+                editorOpen={autoEditor.open}
+                editingId={autoEditor.id}
+                onOpenEditor={(id) => setAutoEditor({ open: true, id })}
+                onCloseEditor={() => setAutoEditor({ open: false, id: null })}
+              />
             )}
           </main>
         </>
@@ -834,13 +998,22 @@ export const App: React.FC = () => {
           setSelectedRoomId(null);
           setActiveTab(tab);
         }}
-        onOpenAvaLive={() =>
-          setInfoSheet({
-            open: true,
-            title: 'دستیار صوتی آوا (AVA Live)',
-            subtitle: 'رابط صوتی تمام‌صفحه Gemini Live در فاز ۶ فعال می‌شود.',
-          })
-        }
+        onOpenAvaLive={() => setAvaLiveOpen(true)}
+      />
+
+      {/* Full-Screen AVA Live Voice Overlay (Stitch Gemini Live UI) */}
+      <AvaLiveOverlay
+        open={avaLiveOpen}
+        onClose={() => setAvaLiveOpen(false)}
+        onCommand={handleAvaCommand}
+      />
+
+      {/* Mandatory App Lock Overlay (PIN + Biometrics) */}
+      <AppLockOverlay
+        open={appLock.isLocked}
+        pin={appLock.pin}
+        biometricEnabled={appLock.biometricEnabled}
+        onUnlock={() => setAppLock((prev) => ({ ...prev, isLocked: false }))}
       />
 
       {/* Room Create / Settings Sheet */}

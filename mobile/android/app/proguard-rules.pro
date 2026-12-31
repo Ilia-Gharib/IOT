@@ -6,10 +6,17 @@
 -keep class io.flutter.plugins.** { *; }
 -keepclassmembers class io.flutter.plugins.GeneratedPluginRegistrant { *; }
 
-# Keep Flutter Android plugins (record, permission_handler, connectivity, shared_preferences, path_provider)
+# Keep Flutter Android plugins (record, permission_handler, connectivity, shared_preferences, path_provider, secure_storage, local_auth)
 -keep class com.llfbandit.record.** { *; }
 -keep class com.baseflow.permissionhandler.** { *; }
 -keep class dev.fluttercommunity.plus.** { *; }
+-keep class com.it_nomads.fluttersecurestorage.** { *; }
+-keep class io.flutter.plugins.localauth.** { *; }
+-keep class androidx.biometric.** { *; }
+-keep class androidx.security.crypto.** { *; }
+-keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
 
 # Keep our native bridge classes (MethodChannel / EventChannel handlers)
 -keep class com.smartbuilding.ava.** { *; }

@@ -4,12 +4,17 @@ import 'package:flutter/material.dart';
 import '../models/auth_user.dart';
 import '../services/api_service.dart';
 import '../services/connection_service.dart';
+import '../services/device_state_controller.dart';
 import '../services/gemini_live_service.dart';
 import '../services/native_audio_bridge.dart';
 import '../services/storage_service.dart';
 import '../services/unified_audio_service.dart';
-import '../widgets/connection_badge.dart';
 import '../widgets/live_aura_wave.dart';
+import '../widgets/ava/index.dart';
+import '../theme/ava_colors.dart';
+import 'ava_live_screen.dart';
+import 'automation_screen.dart';
+import 'home_dashboard_tab.dart';
 import 'login_screen.dart';
 import 'settings_screen.dart';
 
@@ -28,6 +33,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   final _live = GeminiLiveService();
   final _conn = ConnectionService();
   final _api = ApiService();
+  final DeviceStateController _deviceCtrl = DeviceStateController();
   final _textController = TextEditingController();
   final _scrollController = ScrollController();
   final ValueNotifier<double> _micAmplitudeDb = ValueNotifier<double>(-60.0);
@@ -35,10 +41,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   late AuthUser _currentUser = widget.user;
   bool _isHandlingAuthExpiry = false;
 
+  AvaNavTab _activeTab = AvaNavTab.home;
+  bool _isAvaLiveOpen = false;
+
   bool _isSessionActive = false;
   bool _isSessionTransitioning = false;
   bool _isConnecting = false;
   bool _isMuted = false;
+  bool _isPttMode = false;
   bool _turnComplete = true;
   bool _wakeWordEnabled = true;
   bool _showTranscriptText = true;
@@ -51,6 +61,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   String _statusLabel = 'آماده گفتگو';
   final ValueNotifier<String> _userTranscriptNotifier = ValueNotifier<String>('');
   final ValueNotifier<String> _avaReplyNotifier = ValueNotifier<String>('');
+  final ValueNotifier<List<AvaToolAction>> _toolActionsNotifier =
+      ValueNotifier<List<AvaToolAction>>(const []);
   String? _errorMessage;
   bool _scrollScheduled = false;
 
@@ -71,6 +83,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _conn.startMonitoring();
+    _deviceCtrl.attachSession(user: _currentUser, api: _api);
+    _deviceCtrl.errorNotifier.addListener(_onDeviceStateError);
+    unawaited(_deviceCtrl.loadPersisted());
 
     _native.isPlayingNotifier.addListener(_onNativePlaybackChanged);
     _native.underrunCountNotifier.addListener(_onNativeUnderrunChanged);
@@ -290,6 +305,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   Future<void> _onWakeWordDetected(String keyword) async {
     if (!mounted || !_wakeWordEnabled || _isSessionActive || _isSessionTransitioning) return;
+    setState(() => _isAvaLiveOpen = true);
     await _startLiveVoiceSession(wakeKeyword: keyword);
   }
 
@@ -668,12 +684,40 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         break;
 
       case LiveEventType.toolCall:
+        final rawName = (event.data?['name'] ?? event.data?['tool'] ?? 'فرمان').toString();
+        final id = (event.data?['id'] ?? '${DateTime.now().microsecondsSinceEpoch}').toString();
+        final prettyLabel = switch (rawName) {
+          'control_light_or_switch' => 'روشنایی / کلید',
+          'control_climate' => 'تهویه / سرمایش',
+          'control_cover' => 'پرده برقی',
+          'activate_scene' => 'اجرای سناریو',
+          'get_sensor_state' || 'list_devices' => 'بررسی وضعیت',
+          _ => rawName,
+        };
+        final next = [
+          AvaToolAction(id: id, label: prettyLabel, completed: false),
+          ..._toolActionsNotifier.value,
+        ].take(3).toList(growable: false);
+        _toolActionsNotifier.value = next;
         setState(() {
           _statusLabel = 'در حال اجرای فرمان...';
         });
         break;
 
       case LiveEventType.toolResult:
+        final ok = event.data?['ok'] != false;
+        final current = _toolActionsNotifier.value;
+        if (current.isNotEmpty) {
+          final updated = List<AvaToolAction>.from(current);
+          final idx = updated.indexWhere((a) => !a.completed);
+          if (idx >= 0) {
+            updated[idx] = updated[idx].copyWith(completed: true, success: ok);
+            _toolActionsNotifier.value = updated;
+          }
+        }
+        if (ok) {
+          unawaited(_deviceCtrl.refreshFromBackend());
+        }
         if (!_native.isPlayingNotifier.value) {
           setState(() {
             _statusLabel = _audio.isStreaming && !_isMuted
@@ -803,10 +847,33 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return LiveAuraMode.connecting;
   }
 
+  void _onDeviceStateError() {
+    final msg = _deviceCtrl.errorNotifier.value;
+    if (msg == null || msg.isEmpty || !mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Text(
+            msg,
+            style: const TextStyle(color: Colors.white, fontSize: 12.5),
+          ),
+        ),
+        backgroundColor: AvaColors.red,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 3),
+      ),
+    );
+    _deviceCtrl.clearError();
+  }
+
   @override
   void dispose() {
     _clearSilenceReturnTimer();
     WidgetsBinding.instance.removeObserver(this);
+    _deviceCtrl.errorNotifier.removeListener(_onDeviceStateError);
+    _deviceCtrl.dispose();
     _native.isPlayingNotifier.removeListener(_onNativePlaybackChanged);
     _native.underrunCountNotifier.removeListener(_onNativeUnderrunChanged);
     _native.showTextNotifier.removeListener(_onNativeShowTextChanged);
@@ -820,410 +887,137 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _micAmplitudeDb.dispose();
     _userTranscriptNotifier.dispose();
     _avaReplyNotifier.dispose();
+    _toolActionsNotifier.dispose();
     unawaited(_native.interruptAndFlush());
     unawaited(_audio.dispose());
     _live.dispose();
     super.dispose();
   }
 
+  Future<void> _openSettingsScreen() async {
+    final nav = Navigator.of(context);
+    await _native.stopWakeWord();
+    if (!mounted) return;
+    await nav.push(
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+    );
+    if (mounted) {
+      final enabled = await StorageService.getWakeWordEnabled();
+      setState(() => _wakeWordEnabled = enabled);
+      if (enabled && !_isSessionActive) {
+        _armWakeWord();
+      }
+    }
+  }
+
+  Future<void> _onPttPressStart() async {
+    if (!_isSessionActive) {
+      await _startLiveVoiceSession();
+      return;
+    }
+    if (_isMuted) {
+      await _toggleMicOrMute();
+    }
+  }
+
+  Future<void> _onPttPressEnd() async {
+    if (_isSessionActive && !_isMuted) {
+      await _toggleMicOrMute();
+    }
+  }
+
+  Widget _buildAvaLiveOverlay() {
+    return AvaLiveScreen(
+      floor: widget.user.floor,
+      isSessionActive: _isSessionActive,
+      isMuted: _isMuted,
+      isPttMode: _isPttMode,
+      showTranscriptText: _showTranscriptText,
+      statusLabel: _statusLabel,
+      errorMessage: _errorMessage,
+      isPlayingListenable: _native.isPlayingNotifier,
+      micAmplitudeDbListenable: _micAmplitudeDb,
+      userTranscriptListenable: _userTranscriptNotifier,
+      avaReplyListenable: _avaReplyNotifier,
+      toolActionsListenable: _toolActionsNotifier,
+      resolveAuraMode: _resolveAuraMode,
+      textController: _textController,
+      scrollController: _scrollController,
+      onClose: () => setState(() => _isAvaLiveOpen = false),
+      onOpenSettings: _openSettingsScreen,
+      onToggleShowText: () => _toggleShowTranscriptText(!_showTranscriptText),
+      onDismissError: () => setState(() => _errorMessage = null),
+      onOpenLocalHaControls: _openLocalHaControlsSheet,
+      onToggleMicOrMute: _toggleMicOrMute,
+      onEndSession: _endLiveSession,
+      onSendText: _sendTextMessage,
+      onPttModeChanged: (ptt) => setState(() => _isPttMode = ptt),
+      onPttPressStart: _onPttPressStart,
+      onPttPressEnd: _onPttPressEnd,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0B0F19),
-      body: Directionality(
+    return PopScope(
+      canPop: !_isAvaLiveOpen && _activeTab == AvaNavTab.home,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_isAvaLiveOpen) {
+          setState(() => _isAvaLiveOpen = false);
+        } else if (_activeTab != AvaNavTab.home) {
+          setState(() => _activeTab = AvaNavTab.home);
+        }
+      },
+      child: Directionality(
         textDirection: TextDirection.rtl,
-        child: SafeArea(
-          child: Column(
+        child: Scaffold(
+          backgroundColor: AvaColors.background,
+          body: Stack(
             children: [
-              // Top Minimal Bar: Connection Badge, Title/Floor, Settings
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                child: Row(
+              // Main Tab Shell (Home + Automation)
+              SafeArea(
+                bottom: false,
+                child: IndexedStack(
+                  index: _activeTab == AvaNavTab.home ? 0 : 1,
                   children: [
-                    const ConnectionBadge(),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF161E2E),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: const Color(0xFF263248)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Text(
-                            'آوا',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            '· طبقه ${widget.user.floor}',
-                            style: const TextStyle(
-                              color: Color(0xFF94A3B8),
-                              fontSize: 11,
-                            ),
-                          ),
-                        ],
-                      ),
+                    HomeDashboardTab(
+                      floor: widget.user.floor,
+                      onOpenProfile: _openSettingsScreen,
+                      controller: _deviceCtrl,
                     ),
-                    const Spacer(),
-                    IconButton(
-                      icon: const Icon(Icons.settings_outlined, color: Color(0xFF94A3B8)),
-                      tooltip: 'تنظیمات',
-                      onPressed: () async {
-                        final nav = Navigator.of(context);
-                        await _native.stopWakeWord();
-                        if (!mounted) return;
-                        await nav.push(
-                          MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                        );
-                        if (mounted) {
-                          final enabled = await StorageService.getWakeWordEnabled();
-                          setState(() => _wakeWordEnabled = enabled);
-                          if (enabled && !_isSessionActive) {
-                            _armWakeWord();
-                          }
-                        }
-                      },
+                    AutomationScreen(
+                      floor: widget.user.floor,
+                      onOpenProfile: _openSettingsScreen,
+                      controller: _deviceCtrl,
                     ),
                   ],
                 ),
               ),
 
-              // Live Conversation Subtitles Area
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 8),
-                      // Short live status pill + compact Show Text toggle
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          ValueListenableBuilder<bool>(
-                            valueListenable: _native.isPlayingNotifier,
-                            builder: (context, isPlaying, _) {
-                              final label = isPlaying ? 'آوا در حال صحبت...' : _statusLabel;
-                              return AnimatedContainer(
-                                duration: const Duration(milliseconds: 220),
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF131B2B),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: _isSessionActive
-                                        ? const Color(0xFF38BDF8).withOpacity(0.4)
-                                        : const Color(0xFF243045),
-                                  ),
-                                ),
-                                child: Text(
-                                  label,
-                                  style: TextStyle(
-                                    color: _isSessionActive
-                                        ? const Color(0xFF38BDF8)
-                                        : const Color(0xFF94A3B8),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                          const SizedBox(width: 8),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(18),
-                            onTap: () => _toggleShowTranscriptText(!_showTranscriptText),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: _showTranscriptText
-                                    ? const Color(0xFF1E293B)
-                                    : const Color(0xFF0F172A),
-                                borderRadius: BorderRadius.circular(18),
-                                border: Border.all(
-                                  color: _showTranscriptText
-                                      ? const Color(0xFF38BDF8).withOpacity(0.45)
-                                      : const Color(0xFF334155),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _showTranscriptText
-                                        ? Icons.subtitles_rounded
-                                        : Icons.subtitles_off_rounded,
-                                    size: 14,
-                                    color: _showTranscriptText
-                                        ? const Color(0xFF38BDF8)
-                                        : const Color(0xFF64748B),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    _showTranscriptText ? 'نمایش متن' : 'بدون متن',
-                                    style: TextStyle(
-                                      color: _showTranscriptText
-                                          ? const Color(0xFFBAE6FD)
-                                          : const Color(0xFF64748B),
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-
-                      if (_errorMessage != null) ...[
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFEF4444).withOpacity(0.12),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: const Color(0xFFEF4444).withOpacity(0.35)),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.error_outline, color: Color(0xFFEF4444), size: 18),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _errorMessage!,
-                                  style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 12),
-                                ),
-                              ),
-                              IconButton(
-                                onPressed: () => setState(() => _errorMessage = null),
-                                icon: const Icon(Icons.close, size: 16, color: Color(0xFFFCA5A5)),
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-
-                      Expanded(
-                        child: AnimatedBuilder(
-                          animation: Listenable.merge([_userTranscriptNotifier, _avaReplyNotifier]),
-                          builder: (context, _) {
-                            final userTranscript = _userTranscriptNotifier.value;
-                            final avaReply = _avaReplyNotifier.value;
-                            if (!_showTranscriptText || (userTranscript.isEmpty && avaReply.isEmpty)) {
-                              return Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.graphic_eq_rounded,
-                                      size: 46,
-                                      color: const Color(0xFF38BDF8).withOpacity(0.5),
-                                    ),
-                                    const SizedBox(height: 16),
-                                    const Text(
-                                      'سلام! من آوا هستم',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 22,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      _isSessionActive
-                                          ? 'صحبت کنید، گوش می‌دهم...'
-                                          : 'برای شروع مکالمه زنده میکروفون را لمس کنید',
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: Color(0xFF94A3B8),
-                                        fontSize: 14,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }
-                            return SingleChildScrollView(
-                              controller: _scrollController,
-                              padding: const EdgeInsets.symmetric(vertical: 24),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  if (userTranscript.isNotEmpty) ...[
-                                    Text(
-                                      userTranscript,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: Color(0xFF94A3B8),
-                                        fontSize: 16,
-                                        height: 1.5,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 20),
-                                  ],
-                                  if (avaReply.isNotEmpty)
-                                    Text(
-                                      avaReply,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.w500,
-                                        height: 1.6,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
+              // Fixed Glass Bottom Navigation Bar
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: AvaBottomNav(
+                  activeTab: _activeTab,
+                  isVoiceActive: _isSessionActive || _isAvaLiveOpen,
+                  onSelectTab: (tab) => setState(() {
+                    _activeTab = tab;
+                    _isAvaLiveOpen = false;
+                  }),
+                  onOpenAvaLive: () {
+                    setState(() => _isAvaLiveOpen = true);
+                  },
                 ),
               ),
 
-              // Bottom Gemini-Live Aura + Mic/Mute + End (X) + Compact Text Input
-              ValueListenableBuilder<bool>(
-                valueListenable: _native.isPlayingNotifier,
-                builder: (context, isPlaying, _) {
-                  final auraMode = _resolveAuraMode(isPlaying);
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      LiveAuraWave(
-                        mode: auraMode,
-                        amplitudeDbListenable: _micAmplitudeDb,
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 14, top: 4),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            // Local HA Devices Quick Control button (works without internet/VPN/Gemini)
-                            _buildCircleActionButton(
-                              icon: Icons.devices_other_rounded,
-                              tooltip: 'کنترل مستقیم تجهیزات (محلی)',
-                              backgroundColor: const Color(0xFF151E2E),
-                              borderColor: const Color(0xFF38BDF8).withOpacity(0.5),
-                              iconColor: const Color(0xFF38BDF8),
-                              size: 50,
-                              iconSize: 23,
-                              onTap: _openLocalHaControlsSheet,
-                            ),
-                            const SizedBox(width: 18),
-
-                            // End Session (X) button
-                            if (_isSessionActive) ...[
-                              _buildCircleActionButton(
-                                icon: Icons.close_rounded,
-                                tooltip: 'پایان مکالمه',
-                                backgroundColor: const Color(0xFF2B1B22),
-                                borderColor: const Color(0xFFEF4444).withOpacity(0.55),
-                                iconColor: const Color(0xFFEF4444),
-                                size: 54,
-                                iconSize: 26,
-                                onTap: _endLiveSession,
-                              ),
-                              const SizedBox(width: 22),
-                            ],
-
-                            // Mic / Mute Toggle button
-                            _buildCircleActionButton(
-                              icon: !_isSessionActive
-                                  ? Icons.mic_rounded
-                                  : (_isMuted ? Icons.mic_off_rounded : Icons.mic_rounded),
-                              tooltip: !_isSessionActive
-                                  ? 'شروع مکالمه زنده'
-                                  : (_isMuted ? 'وصل میکروفون' : 'بی‌صدا کردن میکروفون'),
-                              backgroundColor: !_isSessionActive
-                                  ? const Color(0xFF10B981)
-                                  : (_isMuted
-                                      ? const Color(0xFF27221A)
-                                      : const Color(0xFF14312C)),
-                              borderColor: !_isSessionActive
-                                  ? const Color(0xFF34D399)
-                                  : (_isMuted
-                                      ? const Color(0xFFF59E0B)
-                                      : const Color(0xFF10B981)),
-                              iconColor: !_isSessionActive
-                                  ? Colors.white
-                                  : (_isMuted
-                                      ? const Color(0xFFF59E0B)
-                                      : const Color(0xFF34D399)),
-                              size: 68,
-                              iconSize: 30,
-                              glowColor: !_isSessionActive
-                                  ? const Color(0xFF10B981)
-                                  : (_isMuted
-                                      ? const Color(0xFFF59E0B)
-                                      : const Color(0xFF38BDF8)),
-                              onTap: _toggleMicOrMute,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
-
-              // Compact Text Input Bar
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _textController,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _sendTextMessage(),
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
-                        decoration: InputDecoration(
-                          hintText: 'پیام متنی به آوا...',
-                          hintStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                          filled: true,
-                          fillColor: const Color(0xFF151C2C),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: const BorderSide(color: Color(0xFF243045)),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: const BorderSide(color: Color(0xFF243045)),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: const BorderSide(color: Color(0xFF38BDF8)),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      onPressed: _sendTextMessage,
-                      icon: const Icon(Icons.arrow_upward_rounded, color: Colors.white, size: 20),
-                      tooltip: 'ارسال پیام',
-                      style: IconButton.styleFrom(
-                        backgroundColor: const Color(0xFF10B981),
-                        minimumSize: const Size(42, 42),
-                        shape: const CircleBorder(),
-                      ),
-                    ),
-                  ],
+              // Full-screen AVA Live Voice Overlay (keeps all existing live services alive!)
+              if (_isAvaLiveOpen)
+                Positioned.fill(
+                  child: _buildAvaLiveOverlay(),
                 ),
-              ),
             ],
           ),
         ),
@@ -1242,45 +1036,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       builder: (ctx) => _LocalHaDevicesSheet(
         api: _api,
         user: _currentUser,
-      ),
-    );
-  }
-
-  Widget _buildCircleActionButton({
-    required IconData icon,
-    required String tooltip,
-    required Color backgroundColor,
-    required Color borderColor,
-    required Color iconColor,
-    required double size,
-    required double iconSize,
-    required VoidCallback onTap,
-    Color? glowColor,
-  }) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: backgroundColor,
-            border: Border.all(color: borderColor, width: 1.8),
-            boxShadow: glowColor != null
-                ? [
-                    BoxShadow(
-                      color: glowColor.withOpacity(0.28),
-                      blurRadius: 18,
-                      spreadRadius: 2,
-                    ),
-                  ]
-                : null,
-          ),
-          child: Icon(icon, color: iconColor, size: iconSize),
-        ),
       ),
     );
   }

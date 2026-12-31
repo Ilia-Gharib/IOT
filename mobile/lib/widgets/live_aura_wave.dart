@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../theme/ava_colors.dart';
 
 enum LiveAuraMode {
   idle,
@@ -10,15 +11,18 @@ enum LiveAuraMode {
   speaking,
 }
 
-/// هاله و موج نوری زنده در پایین صفحه (الهام‌گرفته از رابط کاربری Gemini Live)
+/// AVA Live Obsidian + Orange/Cyan pulsing aura wave driven directly by live audio amplitude.
+/// Zero allocations outside CustomPainter; automatically pauses when idle or backgrounded.
 class LiveAuraWave extends StatefulWidget {
   final LiveAuraMode mode;
   final ValueListenable<double> amplitudeDbListenable;
+  final double height;
 
   const LiveAuraWave({
     super.key,
     required this.mode,
     required this.amplitudeDbListenable,
+    this.height = 104,
   });
 
   @override
@@ -40,9 +44,10 @@ class _LiveAuraWaveState extends State<LiveAuraWave>
     WidgetsBinding.instance.addObserver(this);
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2400),
+      duration: const Duration(milliseconds: 2200),
     );
-    _mergedAnimation = Listenable.merge([_controller, widget.amplitudeDbListenable]);
+    _mergedAnimation =
+        Listenable.merge([_controller, widget.amplitudeDbListenable]);
     _syncAnimationState();
   }
 
@@ -59,8 +64,12 @@ class _LiveAuraWaveState extends State<LiveAuraWave>
   @override
   void didUpdateWidget(covariant LiveAuraWave oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.amplitudeDbListenable, widget.amplitudeDbListenable)) {
-      _mergedAnimation = Listenable.merge([_controller, widget.amplitudeDbListenable]);
+    if (!identical(
+      oldWidget.amplitudeDbListenable,
+      widget.amplitudeDbListenable,
+    )) {
+      _mergedAnimation =
+          Listenable.merge([_controller, widget.amplitudeDbListenable]);
     }
     _syncAnimationState();
   }
@@ -81,27 +90,29 @@ class _LiveAuraWaveState extends State<LiveAuraWave>
     super.dispose();
   }
 
-  (Color primary, Color secondary) _colorsForMode(LiveAuraMode mode) {
+  (Color primary, Color secondary, Color tertiary) _colorsForMode(
+    LiveAuraMode mode,
+  ) {
     switch (mode) {
       case LiveAuraMode.speaking:
-        return (const Color(0xFF38BDF8), const Color(0xFF10B981));
+        return (AvaColors.orange, AvaColors.cyan, AvaColors.orangeAmber);
       case LiveAuraMode.listening:
-        return (const Color(0xFF10B981), const Color(0xFF3B82F6));
+        return (AvaColors.orange, AvaColors.orangeLight, AvaColors.cyan);
       case LiveAuraMode.connecting:
-        return (const Color(0xFF60A5FA), const Color(0xFFA78BFA));
+        return (AvaColors.cyan, AvaColors.orange, AvaColors.orangeAmber);
       case LiveAuraMode.muted:
-        return (const Color(0xFFF59E0B), const Color(0xFF64748B));
+        return (AvaColors.textMuted, AvaColors.surfaceElevated, AvaColors.textSecondary);
       case LiveAuraMode.idle:
-        return (const Color(0xFF334155), const Color(0xFF1E293B));
+        return (AvaColors.orange, AvaColors.surfaceElevated, AvaColors.surface);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final (primary, secondary) = _colorsForMode(widget.mode);
+    final (primary, secondary, tertiary) = _colorsForMode(widget.mode);
 
     return SizedBox(
-      height: 76,
+      height: widget.height,
       width: double.infinity,
       child: AnimatedBuilder(
         animation: _mergedAnimation,
@@ -110,11 +121,13 @@ class _LiveAuraWaveState extends State<LiveAuraWave>
           // Normalize -55 dB .. -10 dB -> 0.0 .. 1.0
           final normalizedAmp = ((db + 55.0) / 45.0).clamp(0.0, 1.0);
           final energy = switch (widget.mode) {
-            LiveAuraMode.speaking => 0.72 + 0.25 * math.sin(_controller.value * math.pi * 2),
-            LiveAuraMode.listening => 0.25 + 0.75 * normalizedAmp,
-            LiveAuraMode.connecting => 0.45,
-            LiveAuraMode.muted => 0.12,
-            LiveAuraMode.idle => 0.08,
+            LiveAuraMode.speaking =>
+              0.72 + 0.28 * math.sin(_controller.value * math.pi * 2),
+            LiveAuraMode.listening => 0.26 + 0.74 * normalizedAmp,
+            LiveAuraMode.connecting =>
+              0.42 + 0.16 * math.sin(_controller.value * math.pi * 4),
+            LiveAuraMode.muted => 0.14,
+            LiveAuraMode.idle => 0.09,
           };
 
           return CustomPaint(
@@ -123,6 +136,7 @@ class _LiveAuraWaveState extends State<LiveAuraWave>
               energy: energy,
               primary: primary,
               secondary: secondary,
+              tertiary: tertiary,
               active: widget.mode != LiveAuraMode.idle,
             ),
           );
@@ -137,6 +151,7 @@ class _AuraWavePainter extends CustomPainter {
   final double energy;
   final Color primary;
   final Color secondary;
+  final Color tertiary;
   final bool active;
 
   _AuraWavePainter({
@@ -144,47 +159,58 @@ class _AuraWavePainter extends CustomPainter {
     required this.energy,
     required this.primary,
     required this.secondary,
+    required this.tertiary,
     required this.active,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final centerY = size.height * 0.62;
+    final centerY = size.height * 0.60;
+    final rect = Rect.fromLTWH(0, 0, size.width, size.height);
 
-    // Soft ambient bottom glow
-    final glowRect = Rect.fromLTWH(0, 0, size.width, size.height);
+    // Obsidian radial bottom aura glow
     final glowPaint = Paint()
       ..shader = RadialGradient(
         center: const Alignment(0, 0.85),
-        radius: 1.05,
+        radius: 1.08,
         colors: [
-          primary.withOpacity(active ? 0.24 * (0.5 + energy * 0.5) : 0.08),
-          secondary.withOpacity(active ? 0.12 : 0.03),
+          primary.withValues(alpha: active ? 0.28 * (0.45 + energy * 0.55) : 0.09),
+          secondary.withValues(alpha: active ? 0.13 * (0.4 + energy * 0.6) : 0.03),
           Colors.transparent,
         ],
-      ).createShader(glowRect);
-    canvas.drawRect(glowRect, glowPaint);
+      ).createShader(rect);
+    canvas.drawRect(rect, glowPaint);
 
-    // Dual flowing sine waves
+    // Triple layered flowing waves (Orange + Cyan + Amber depth)
     _drawWave(
       canvas,
       size,
       centerY,
-      amplitude: (active ? 18.0 : 4.0) * energy,
-      freq: 2.1,
+      amplitude: (active ? 22.0 : 4.5) * energy,
+      freq: 2.0,
       speedPhase: phase,
-      color: primary.withOpacity(active ? 0.85 : 0.3),
-      strokeWidth: active ? 2.4 : 1.2,
+      color: primary.withValues(alpha: active ? 0.92 : 0.28),
+      strokeWidth: active ? 2.6 : 1.3,
     );
     _drawWave(
       canvas,
       size,
       centerY,
-      amplitude: (active ? 13.0 : 3.0) * energy,
-      freq: 3.1,
-      speedPhase: -phase * 1.3 + 1.1,
-      color: secondary.withOpacity(active ? 0.65 : 0.2),
-      strokeWidth: active ? 1.8 : 1.0,
+      amplitude: (active ? 16.0 : 3.2) * energy,
+      freq: 2.9,
+      speedPhase: -phase * 1.25 + 1.0,
+      color: secondary.withValues(alpha: active ? 0.68 : 0.18),
+      strokeWidth: active ? 2.0 : 1.0,
+    );
+    _drawWave(
+      canvas,
+      size,
+      centerY,
+      amplitude: (active ? 11.0 : 2.2) * energy,
+      freq: 3.8,
+      speedPhase: phase * 1.7 + 2.3,
+      color: tertiary.withValues(alpha: active ? 0.48 : 0.12),
+      strokeWidth: active ? 1.4 : 0.8,
     );
   }
 
@@ -203,7 +229,6 @@ class _AuraWavePainter extends CustomPainter {
     for (int i = 0; i <= steps; i++) {
       final t = i / steps;
       final x = t * size.width;
-      // Taper ends smoothly toward edges
       final envelope = math.sin(t * math.pi);
       final y = centerY +
           math.sin(t * freq * math.pi * 2 + speedPhase) * amplitude * envelope;
@@ -229,6 +254,7 @@ class _AuraWavePainter extends CustomPainter {
         oldDelegate.energy != energy ||
         oldDelegate.primary != primary ||
         oldDelegate.secondary != secondary ||
+        oldDelegate.tertiary != tertiary ||
         oldDelegate.active != active;
   }
 }

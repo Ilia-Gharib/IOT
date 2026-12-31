@@ -17,12 +17,12 @@ import androidx.core.content.ContextCompat;
 import java.util.HashMap;
 import java.util.Map;
 
-import io.flutter.embedding.android.FlutterActivity;
+import io.flutter.embedding.android.FlutterFragmentActivity;
 import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.plugin.common.EventChannel;
 import io.flutter.plugin.common.MethodChannel;
 
-public class MainActivity extends FlutterActivity {
+public class MainActivity extends FlutterFragmentActivity {
     private static final String METHOD_CHANNEL = "com.smartbuilding.ava/audio";
     private static final String EVENT_CHANNEL = "com.smartbuilding.ava/audio_events";
     private static final String NETWORK_CHANNEL = "com.smartbuilding.ava/network";

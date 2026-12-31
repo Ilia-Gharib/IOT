@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../theme/ava_colors.dart';
+import '../theme/ava_theme.dart';
 
 class AdminWebViewScreen extends StatefulWidget {
   final String baseUrl;
@@ -69,19 +71,40 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
   Widget build(BuildContext context) {
     final isAndroid = !kIsWeb && Platform.isAndroid;
     return Scaffold(
-      backgroundColor: const Color(0xFF0B1120),
+      backgroundColor: AvaColors.background,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF111827),
+        backgroundColor: AvaColors.background,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(height: 1, color: AvaColors.borderSubtle),
+        ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('پنل مدیریت AVA', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-            Text(_adminUrl, style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8))),
+            const Text(
+              'پنل مدیریت AVA',
+              style: TextStyle(
+                fontFamily: AvaTheme.fontFamily,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: AvaColors.textPrimary,
+              ),
+            ),
+            Text(
+              _adminUrl,
+              style: const TextStyle(
+                fontFamily: AvaTheme.fontFamily,
+                fontSize: 10,
+                color: AvaColors.textSecondary,
+              ),
+            ),
           ],
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded, color: AvaColors.textPrimary),
             tooltip: 'بارگذاری مجدد',
             onPressed: () {
               setState(() {
@@ -113,22 +136,30 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
             ),
           if (_loadError != null)
             Container(
-              color: const Color(0xFF0B1120),
+              color: AvaColors.background,
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.all(24),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.cloud_off_rounded, color: Color(0xFFEF4444), size: 42),
+                      const Icon(Icons.cloud_off_rounded, color: AvaColors.red, size: 42),
                       const SizedBox(height: 12),
                       Text(
                         _loadError!,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13),
+                        style: const TextStyle(
+                          fontFamily: AvaTheme.fontFamily,
+                          color: AvaColors.red,
+                          fontSize: 13,
+                        ),
                       ),
                       const SizedBox(height: 14),
                       ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AvaColors.orange,
+                          foregroundColor: Colors.black,
+                        ),
                         onPressed: _validatedAdminUrl == null
                             ? null
                             : () {
@@ -138,7 +169,7 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
                                 });
                                 _channel?.invokeMethod('loadUrl', {'url': _validatedAdminUrl});
                               },
-                        icon: const Icon(Icons.refresh),
+                        icon: const Icon(Icons.refresh_rounded),
                         label: const Text('تلاش مجدد'),
                       ),
                     ],
@@ -149,8 +180,8 @@ class _AdminWebViewScreenState extends State<AdminWebViewScreen> {
           if (_isLoading)
             const LinearProgressIndicator(
               minHeight: 2,
-              backgroundColor: Color(0xFF111827),
-              color: Color(0xFF38BDF8),
+              backgroundColor: AvaColors.surface,
+              color: AvaColors.orange,
             ),
         ],
       ),

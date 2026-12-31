@@ -63,6 +63,11 @@ export const BentoDeviceCard: React.FC<BentoDeviceCardProps> = ({
   const isSwitchable = mode === 'switchable';
   const showActive = isSwitchable && isOn && !disconnected;
   const isWideCompact = size === '2x1';
+  const [imgFailed, setImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [iconSrc]);
 
   const handleCardClick = () => {
     onOpenDetails?.();
@@ -151,15 +156,18 @@ export const BentoDeviceCard: React.FC<BentoDeviceCardProps> = ({
                 : 'cursor-default',
             ].join(' ')}
           >
-            {iconSrc ? (
+            {iconSrc && !imgFailed ? (
               <img
                 src={iconSrc}
                 alt=""
+                onError={() => setImgFailed(true)}
                 className="h-full w-full object-cover pointer-events-none"
                 draggable={false}
               />
             ) : (
-              icon
+              <span className={showActive ? 'text-[#FF8A00]' : 'text-[#9A9AA6]'}>
+                {icon}
+              </span>
             )}
           </button>
 
