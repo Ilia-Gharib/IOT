@@ -50,9 +50,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   bool _isMuted = false;
   bool _isPttMode = false;
   bool _turnComplete = true;
-  bool _wakeWordEnabled = true;
+  bool _wakeWordEnabled = false;
   bool _showTranscriptText = true;
   bool _startedViaWakeWord = false;
+  DateTime? _lastLiveClosedAt;
   int _loudPlaybackFrames = 0;
   double _ambientNoiseDb = -52.0;
   DateTime? _chimeMuteUntil;
@@ -304,7 +305,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _onWakeWordDetected(String keyword) async {
-    if (!mounted || !_wakeWordEnabled || _isSessionActive || _isSessionTransitioning) return;
+    if (!mounted || !_wakeWordEnabled || _isSessionActive || _isSessionTransitioning || _isAvaLiveOpen) {
+      return;
+    }
+    // Cooldown after user explicitly closes the voice popup to prevent jump-back loops.
+    if (_lastLiveClosedAt != null &&
+        DateTime.now().difference(_lastLiveClosedAt!) < const Duration(seconds: 6)) {
+      return;
+    }
     setState(() => _isAvaLiveOpen = true);
     await _startLiveVoiceSession(wakeKeyword: keyword);
   }
@@ -926,6 +934,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _closeAvaLivePopup() {
+    _lastLiveClosedAt = DateTime.now();
+    setState(() => _isAvaLiveOpen = false);
+    if (_isSessionActive) {
+      unawaited(_endLiveSession());
+    }
+  }
+
   Widget _buildAvaLiveOverlay() {
     return AvaLiveScreen(
       floor: widget.user.floor,
@@ -943,7 +959,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       resolveAuraMode: _resolveAuraMode,
       textController: _textController,
       scrollController: _scrollController,
-      onClose: () => setState(() => _isAvaLiveOpen = false),
+      onClose: _closeAvaLivePopup,
       onOpenSettings: _openSettingsScreen,
       onToggleShowText: () => _toggleShowTranscriptText(!_showTranscriptText),
       onDismissError: () => setState(() => _errorMessage = null),
@@ -964,7 +980,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_isAvaLiveOpen) {
-          setState(() => _isAvaLiveOpen = false);
+          _closeAvaLivePopup();
         } else if (_activeTab != AvaNavTab.home) {
           setState(() => _activeTab = AvaNavTab.home);
         }

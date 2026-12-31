@@ -2,7 +2,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/ava_colors.dart';
-import '../theme/ava_theme.dart';
 import '../widgets/connection_badge.dart';
 import '../widgets/live_aura_wave.dart';
 
@@ -35,10 +34,10 @@ class AvaToolAction {
   }
 }
 
-/// Phase 17 — Full-screen AVA Live Voice Chat Screen (Ultra-Low Latency UI).
+/// Hey-Google-style floating bottom popup overlay for AVA Live Voice Chat.
 /// Receives direct listenables & callbacks from `MainScreen` which owns
-/// `GeminiLiveService`, `UnifiedAudioService`, and `NativeAudioBridge` — zero extra hops.
-class AvaLiveScreen extends StatelessWidget {
+/// `GeminiLiveService`, `UnifiedAudioService`, and `NativeAudioBridge`.
+class AvaLiveScreen extends StatefulWidget {
   final int floor;
   final bool isSessionActive;
   final bool isMuted;
@@ -100,700 +99,614 @@ class AvaLiveScreen extends StatelessWidget {
   });
 
   @override
+  State<AvaLiveScreen> createState() => _AvaLiveScreenState();
+}
+
+class _AvaLiveScreenState extends State<AvaLiveScreen>
+    with SingleTickerProviderStateMixin {
+  bool _showKeyboardInput = false;
+  late final AnimationController _glowController;
+
+  @override
+  void initState() {
+    super.initState();
+    _glowController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2400),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _glowController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AvaColors.backgroundDeep,
-      body: Stack(
-        children: [
-          // Subtle Obsidian ambient glow behind top bar
-          Positioned(
-            top: -120,
-            left: -60,
-            right: -60,
-            height: 260,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    colors: [
-                      AvaColors.orange.withValues(alpha: 0.14),
-                      Colors.transparent,
-                    ],
-                  ),
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final bottomPadding = MediaQuery.of(context).padding.bottom;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Material(
+        color: Colors.transparent,
+        child: Stack(
+          children: [
+            // Tap anywhere outside the popup sheet to dismiss immediately (Hey Google behavior)
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onClose,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  color: Colors.black.withValues(alpha: 0.45),
                 ),
               ),
             ),
-          ),
-          SafeArea(
-            child: Column(
-              children: [
-                // ── Top Minimal Bar ──
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          color: AvaColors.textPrimary,
-                          size: 28,
-                        ),
-                        tooltip: 'بازگشت به داشبورد',
-                        onPressed: onClose,
+
+            // Bottom Floating Hey-Google-Style Overlay Sheet
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: EdgeInsets.only(bottom: bottomInset),
+                child: Container(
+                  width: double.infinity,
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(context).size.height * 0.56,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF131419).withValues(alpha: 0.97),
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(28),
+                    ),
+                    border: Border(
+                      top: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.12),
+                        width: 1,
                       ),
-                      const SizedBox(width: 2),
-                      const ConnectionBadge(),
-                      const Spacer(),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AvaColors.surface,
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: AvaColors.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: isSessionActive
-                                    ? AvaColors.orange
-                                    : AvaColors.textMuted,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            const Text(
-                              'آوا لایو',
-                              style: TextStyle(
-                                fontFamily: AvaTheme.fontFamily,
-                                color: AvaColors.textPrimary,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              '· طبقه $floor',
-                              style: const TextStyle(
-                                fontFamily: AvaTheme.fontFamily,
-                                color: AvaColors.textSecondary,
-                                fontSize: 11,
-                                fontFeatures: AvaTheme.tabularNumbers,
-                              ),
-                            ),
-                          ],
-                        ),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF4285F4).withValues(alpha: 0.22),
+                        blurRadius: 36,
+                        spreadRadius: 2,
+                        offset: const Offset(0, -6),
                       ),
-                      const Spacer(),
-                      IconButton(
-                        icon: const Icon(
-                          Icons.settings_outlined,
-                          color: AvaColors.textSecondary,
-                        ),
-                        tooltip: 'تنظیمات',
-                        onPressed: onOpenSettings,
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.65),
+                        blurRadius: 24,
+                        offset: const Offset(0, -2),
                       ),
                     ],
                   ),
-                ),
-
-                // ── Status Pill + Subtitle Toggle + Continuous/PTT Switch ──
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        alignment: WrapAlignment.center,
-                        children: [
-                          ValueListenableBuilder<bool>(
-                            valueListenable: isPlayingListenable,
-                            builder: (context, isPlaying, _) {
-                              final label = isPlaying
-                                  ? 'آوا در حال صحبت...'
-                                  : statusLabel;
-                              final Color accent = isPlaying
-                                  ? AvaColors.cyan
-                                  : (isSessionActive
-                                      ? AvaColors.orange
-                                      : AvaColors.textSecondary);
-                              return AnimatedContainer(
-                                duration: const Duration(milliseconds: 220),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 6,
-                                ),
+                  child: ClipRRect(
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(28),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // Top Drag Handle
+                        GestureDetector(
+                          onVerticalDragEnd: (details) {
+                            if ((details.primaryVelocity ?? 0) > 180) {
+                              widget.onClose();
+                            }
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 10, bottom: 4),
+                            child: Center(
+                              child: Container(
+                                width: 38,
+                                height: 4,
                                 decoration: BoxDecoration(
-                                  color: AvaColors.surface,
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: isSessionActive
-                                        ? accent.withValues(alpha: 0.5)
-                                        : AvaColors.border,
-                                  ),
+                                  color: Colors.white.withValues(alpha: 0.26),
+                                  borderRadius: BorderRadius.circular(2),
                                 ),
-                                child: Text(
-                                  label,
-                                  style: TextStyle(
-                                    fontFamily: AvaTheme.fontFamily,
-                                    color: accent,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              );
-                            },
+                              ),
+                            ),
                           ),
-                          _SmallModeChip(
-                            icon: showTranscriptText
-                                ? Icons.subtitles_rounded
-                                : Icons.subtitles_off_rounded,
-                            label: showTranscriptText ? 'نمایش متن' : 'بدون متن',
-                            active: showTranscriptText,
-                            activeColor: AvaColors.cyan,
-                            onTap: onToggleShowText,
-                          ),
-                          _SmallModeChip(
-                            icon: isPttMode
-                                ? Icons.touch_app_rounded
-                                : Icons.hearing_rounded,
-                            label: isPttMode ? 'فشار برای صحبت' : 'پیوسته',
-                            active: isPttMode,
-                            activeColor: AvaColors.orange,
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              onPttModeChanged(!isPttMode);
-                            },
-                          ),
-                        ],
-                      ),
+                        ),
 
-                      // ── Instant Tool-Call Action Pills ──
-                      ValueListenableBuilder<List<AvaToolAction>>(
-                        valueListenable: toolActionsListenable,
-                        builder: (context, actions, _) {
-                          if (actions.isEmpty) return const SizedBox.shrink();
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 6,
-                              alignment: WrapAlignment.center,
-                              children: actions.map((action) {
-                                final Color color = !action.completed
-                                    ? AvaColors.orange
-                                    : (action.success
-                                        ? AvaColors.green
-                                        : AvaColors.red);
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 11,
-                                    vertical: 5,
+                        // Compact Header
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          child: Row(
+                            children: [
+                              // Gemini / Hey Google Sparkle Badge
+                              Container(
+                                width: 30,
+                                height: 30,
+                                decoration: const BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: LinearGradient(
+                                    colors: [
+                                      Color(0xFF4285F4),
+                                      Color(0xFF9B72CB),
+                                      Color(0xFFD96570),
+                                    ],
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
                                   ),
-                                  decoration: BoxDecoration(
-                                    color: color.withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(
-                                      color: color.withValues(alpha: 0.45),
-                                    ),
-                                  ),
-                                  child: Row(
+                                ),
+                                child: const Icon(
+                                  Icons.auto_awesome_rounded,
+                                  color: Colors.white,
+                                  size: 16,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              const Text(
+                                'آوا',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              const ConnectionBadge(),
+                              const Spacer(),
+                              IconButton(
+                                icon: Icon(
+                                  widget.showTranscriptText
+                                      ? Icons.subtitles_rounded
+                                      : Icons.subtitles_off_rounded,
+                                  color: Colors.white70,
+                                  size: 20,
+                                ),
+                                tooltip: 'نمایش/مخفی کردن متن',
+                                onPressed: widget.onToggleShowText,
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.settings_rounded,
+                                  color: Colors.white70,
+                                  size: 20,
+                                ),
+                                tooltip: 'تنظیمات',
+                                onPressed: widget.onOpenSettings,
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.close_rounded,
+                                  color: Colors.white,
+                                  size: 22,
+                                ),
+                                tooltip: 'بستن',
+                                onPressed: widget.onClose,
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        // Status label + reactive live dot
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          child: Row(
+                            children: [
+                              ValueListenableBuilder<bool>(
+                                valueListenable: widget.isPlayingListenable,
+                                builder: (context, isPlaying, _) {
+                                  final color = isPlaying
+                                      ? const Color(0xFF34A853)
+                                      : widget.isMuted
+                                          ? const Color(0xFFEA4335)
+                                          : widget.isSessionActive
+                                              ? const Color(0xFF4285F4)
+                                              : Colors.white54;
+                                  return Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      if (!action.completed)
-                                        SizedBox(
-                                          width: 12,
-                                          height: 12,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 1.7,
-                                            color: color,
-                                          ),
-                                        )
-                                      else
-                                        Icon(
-                                          action.success
-                                              ? Icons.check_circle_rounded
-                                              : Icons.error_outline_rounded,
-                                          size: 13,
+                                      Container(
+                                        width: 8,
+                                        height: 8,
+                                        decoration: BoxDecoration(
                                           color: color,
+                                          shape: BoxShape.circle,
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: color.withValues(alpha: 0.6),
+                                              blurRadius: 8,
+                                            ),
+                                          ],
                                         ),
-                                      const SizedBox(width: 6),
+                                      ),
+                                      const SizedBox(width: 8),
                                       Text(
-                                        action.label,
+                                        widget.statusLabel,
                                         style: TextStyle(
-                                          fontFamily: AvaTheme.fontFamily,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w700,
-                                          color: color,
+                                          color: Colors.white.withValues(alpha: 0.9),
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w500,
                                         ),
                                       ),
                                     ],
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                          );
-                        },
-                      ),
-
-                      if (errorMessage != null) ...[
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AvaColors.red.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: AvaColors.red.withValues(alpha: 0.35),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.error_outline_rounded,
-                                color: AvaColors.red,
-                                size: 18,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  errorMessage!,
-                                  style: const TextStyle(
-                                    fontFamily: AvaTheme.fontFamily,
-                                    color: AvaColors.red,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ),
-                              IconButton(
-                                onPressed: onDismissError,
-                                icon: const Icon(
-                                  Icons.close_rounded,
-                                  size: 16,
-                                  color: AvaColors.red,
-                                ),
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
+                                  );
+                                },
                               ),
                             ],
                           ),
                         ),
-                      ],
-                    ],
-                  ),
-                ),
 
-                // ── Live Transcript / Greeting Area ──
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: AnimatedBuilder(
-                      animation: Listenable.merge([
-                        userTranscriptListenable,
-                        avaReplyListenable,
-                      ]),
-                      builder: (context, _) {
-                        final userTranscript = userTranscriptListenable.value;
-                        final avaReply = avaReplyListenable.value;
-
-                        if (!showTranscriptText ||
-                            (userTranscript.isEmpty && avaReply.isEmpty)) {
-                          return Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 78,
-                                  height: 78,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: AvaColors.surface,
-                                    border: Border.all(
-                                      color: isSessionActive
-                                          ? AvaColors.orangeBorder
-                                          : AvaColors.border,
+                        // Error Banner (if any)
+                        if (widget.errorMessage != null &&
+                            widget.errorMessage!.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AvaColors.red.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: AvaColors.red.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    Icons.error_outline_rounded,
+                                    color: Color(0xFFFCA5A5),
+                                    size: 16,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      widget.errorMessage!,
+                                      style: const TextStyle(
+                                        color: Color(0xFFFECACA),
+                                        fontSize: 11.5,
+                                      ),
                                     ),
-                                    boxShadow: isSessionActive
-                                        ? [
-                                            BoxShadow(
-                                              color: AvaColors.orange
-                                                  .withValues(alpha: 0.25),
-                                              blurRadius: 32,
+                                  ),
+                                  GestureDetector(
+                                    onTap: widget.onDismissError,
+                                    child: const Icon(
+                                      Icons.close_rounded,
+                                      color: Color(0xFFFCA5A5),
+                                      size: 16,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+
+                        // Tool Action Pills
+                        ValueListenableBuilder<List<AvaToolAction>>(
+                          valueListenable: widget.toolActionsListenable,
+                          builder: (context, actions, _) {
+                            if (actions.isEmpty) return const SizedBox.shrink();
+                            return Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: actions.map((a) {
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: a.completed
+                                          ? (a.success
+                                              ? const Color(0xFF34A853)
+                                                  .withValues(alpha: 0.18)
+                                              : AvaColors.red
+                                                  .withValues(alpha: 0.18))
+                                          : const Color(0xFF4285F4)
+                                              .withValues(alpha: 0.18),
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(alpha: 0.12),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          a.completed
+                                              ? (a.success
+                                                  ? Icons.check_circle_rounded
+                                                  : Icons.error_rounded)
+                                              : Icons.bolt_rounded,
+                                          size: 13,
+                                          color: Colors.white,
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          a.label,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            );
+                          },
+                        ),
+
+                        // Live Transcript Area (Hey Google style minimal text)
+                        if (widget.showTranscriptText)
+                          Flexible(
+                            child: SingleChildScrollView(
+                              controller: widget.scrollController,
+                              padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  ValueListenableBuilder<String>(
+                                    valueListenable:
+                                        widget.userTranscriptListenable,
+                                    builder: (context, text, _) {
+                                      if (text.isEmpty) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Padding(
+                                        padding: const EdgeInsets.only(bottom: 8),
+                                        child: Text(
+                                          text,
+                                          style: TextStyle(
+                                            color: Colors.white
+                                                .withValues(alpha: 0.65),
+                                            fontSize: 14,
+                                            height: 1.45,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  ValueListenableBuilder<String>(
+                                    valueListenable: widget.avaReplyListenable,
+                                    builder: (context, text, _) {
+                                      if (text.isEmpty) {
+                                        return Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 6,
+                                          ),
+                                          child: Text(
+                                            widget.isSessionActive
+                                                ? 'دارم گوش می‌دم...'
+                                                : 'بگو «چراغ پذیرایی رو روشن کن» یا روی میکروفون بزن',
+                                            style: TextStyle(
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.5),
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w400,
                                             ),
-                                          ]
-                                        : null,
+                                          ),
+                                        );
+                                      }
+                                      return Text(
+                                        text,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w500,
+                                          height: 1.5,
+                                        ),
+                                      );
+                                    },
                                   ),
-                                  child: Icon(
-                                    Icons.graphic_eq_rounded,
-                                    size: 36,
-                                    color: isSessionActive
-                                        ? AvaColors.orange
-                                        : AvaColors.textSecondary,
+                                ],
+                              ),
+                            ),
+                          ),
+
+                        // Optional Collapsible Text Input
+                        if (_showKeyboardInput)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: widget.textController,
+                                    autofocus: true,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 14,
+                                    ),
+                                    textInputAction: TextInputAction.send,
+                                    onSubmitted: (_) => widget.onSendText(),
+                                    decoration: InputDecoration(
+                                      hintText: 'پیام به آوا...',
+                                      hintStyle: TextStyle(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.45),
+                                      ),
+                                      filled: true,
+                                      fillColor:
+                                          Colors.white.withValues(alpha: 0.08),
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(22),
+                                        borderSide: BorderSide.none,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(height: 18),
-                                const Text(
-                                  'سلام! من آوا هستم',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontFamily: AvaTheme.fontFamily,
-                                    color: AvaColors.textPrimary,
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w800,
+                                const SizedBox(width: 8),
+                                IconButton.filled(
+                                  onPressed: widget.onSendText,
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: const Color(0xFF4285F4),
                                   ),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  isPttMode
-                                      ? 'برای صحبت کردن دکمه میکروفون را نگه دارید'
-                                      : (isSessionActive
-                                          ? 'صحبت کنید، گوش می‌دهم...'
-                                          : 'برای شروع مکالمه زنده میکروفون را لمس کنید'),
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontFamily: AvaTheme.fontFamily,
-                                    color: AvaColors.textSecondary,
-                                    fontSize: 13.5,
+                                  icon: const Icon(
+                                    Icons.send_rounded,
+                                    color: Colors.white,
+                                    size: 18,
                                   ),
                                 ),
                               ],
                             ),
-                          );
-                        }
+                          ),
 
-                        return SingleChildScrollView(
-                          controller: scrollController,
-                          physics: const BouncingScrollPhysics(),
-                          padding: const EdgeInsets.symmetric(vertical: 24),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                        // Bottom Control Row (Hey Google minimalist bar)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              if (userTranscript.isNotEmpty) ...[
-                                Text(
-                                  userTranscript,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontFamily: AvaTheme.fontFamily,
-                                    color: AvaColors.textSecondary,
-                                    fontSize: 16,
-                                    height: 1.55,
-                                  ),
+                              // Keyboard toggle
+                              IconButton(
+                                onPressed: () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() => _showKeyboardInput =
+                                      !_showKeyboardInput);
+                                },
+                                icon: Icon(
+                                  _showKeyboardInput
+                                      ? Icons.keyboard_hide_rounded
+                                      : Icons.keyboard_rounded,
+                                  color: Colors.white70,
                                 ),
-                                const SizedBox(height: 20),
-                              ],
-                              if (avaReply.isNotEmpty)
-                                Text(
-                                  avaReply,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontFamily: AvaTheme.fontFamily,
-                                    color: AvaColors.textPrimary,
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.65,
-                                  ),
+                                tooltip: 'نوشتن پیام',
+                              ),
+
+                              // Local HA Controls
+                              IconButton(
+                                onPressed: widget.onOpenLocalHaControls,
+                                icon: const Icon(
+                                  Icons.tune_rounded,
+                                  color: Colors.white70,
                                 ),
+                                tooltip: 'کنترل محلی دستگاه‌ها',
+                              ),
+
+                              // Primary Mic / Mute Glowing Button
+                              GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.lightImpact();
+                                  widget.onToggleMicOrMute();
+                                },
+                                child: ValueListenableBuilder<bool>(
+                                  valueListenable: widget.isPlayingListenable,
+                                  builder: (context, isPlaying, _) {
+                                    final active = widget.isSessionActive &&
+                                        !widget.isMuted;
+                                    return Container(
+                                      width: 58,
+                                      height: 58,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        gradient: LinearGradient(
+                                          colors: widget.isMuted
+                                              ? const [
+                                                  Color(0xFFEA4335),
+                                                  Color(0xFFC5221F),
+                                                ]
+                                              : isPlaying
+                                                  ? const [
+                                                      Color(0xFF34A853),
+                                                      Color(0xFF4285F4),
+                                                    ]
+                                                  : const [
+                                                      Color(0xFF4285F4),
+                                                      Color(0xFF9B72CB),
+                                                    ],
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: (widget.isMuted
+                                                    ? const Color(0xFFEA4335)
+                                                    : const Color(0xFF4285F4))
+                                                .withValues(
+                                                    alpha: active ? 0.55 : 0.28),
+                                            blurRadius: active ? 20 : 10,
+                                          ),
+                                        ],
+                                      ),
+                                      child: Icon(
+                                        widget.isMuted
+                                            ? Icons.mic_off_rounded
+                                            : Icons.mic_rounded,
+                                        color: Colors.white,
+                                        size: 28,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+
+                              // End Session
+                              IconButton(
+                                onPressed: widget.isSessionActive
+                                    ? widget.onEndSession
+                                    : widget.onClose,
+                                icon: Icon(
+                                  widget.isSessionActive
+                                      ? Icons.call_end_rounded
+                                      : Icons.close_rounded,
+                                  color: widget.isSessionActive
+                                      ? const Color(0xFFEA4335)
+                                      : Colors.white70,
+                                ),
+                                tooltip: 'پایان گفتگو',
+                              ),
                             ],
                           ),
-                        );
-                      },
+                        ),
+
+                        // Iconic Hey-Google 4-color glowing bar along bottom edge
+                        AnimatedBuilder(
+                          animation: _glowController,
+                          builder: (context, _) {
+                            final shift = _glowController.value;
+                            return Container(
+                              height: 5,
+                              margin: EdgeInsets.only(bottom: bottomPadding),
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  colors: const [
+                                    Color(0xFF4285F4),
+                                    Color(0xFFEA4335),
+                                    Color(0xFFFBBC05),
+                                    Color(0xFF34A853),
+                                    Color(0xFF4285F4),
+                                  ],
+                                  begin: Alignment(-1.0 + shift * 2, 0),
+                                  end: Alignment(1.0 + shift * 2, 0),
+                                  tileMode: TileMode.repeated,
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: const Color(0xFF4285F4)
+                                        .withValues(alpha: 0.55),
+                                    blurRadius: 14,
+                                    spreadRadius: 1,
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ),
-
-                // ── Aura Wave + Voice Control Cluster ──
-                ValueListenableBuilder<bool>(
-                  valueListenable: isPlayingListenable,
-                  builder: (context, isPlaying, _) {
-                    final auraMode = resolveAuraMode(isPlaying);
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        LiveAuraWave(
-                          mode: auraMode,
-                          amplitudeDbListenable: micAmplitudeDbListenable,
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 14, top: 2),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _CircleOrbButton(
-                                icon: Icons.devices_other_rounded,
-                                tooltip: 'کنترل مستقیم تجهیزات (محلی)',
-                                backgroundColor: AvaColors.surface,
-                                borderColor: AvaColors.cyan.withValues(alpha: 0.45),
-                                iconColor: AvaColors.cyan,
-                                size: 50,
-                                iconSize: 22,
-                                onTap: onOpenLocalHaControls,
-                              ),
-                              const SizedBox(width: 20),
-                              if (isSessionActive) ...[
-                                _CircleOrbButton(
-                                  icon: Icons.close_rounded,
-                                  tooltip: 'پایان مکالمه',
-                                  backgroundColor:
-                                      AvaColors.red.withValues(alpha: 0.14),
-                                  borderColor:
-                                      AvaColors.red.withValues(alpha: 0.55),
-                                  iconColor: AvaColors.red,
-                                  size: 54,
-                                  iconSize: 25,
-                                  onTap: onEndSession,
-                                ),
-                                const SizedBox(width: 20),
-                              ],
-                              GestureDetector(
-                                onTap: isPttMode ? null : onToggleMicOrMute,
-                                onLongPressStart: isPttMode
-                                    ? (_) {
-                                        HapticFeedback.mediumImpact();
-                                        onPttPressStart();
-                                      }
-                                    : null,
-                                onLongPressEnd: isPttMode
-                                    ? (_) => onPttPressEnd()
-                                    : null,
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 220),
-                                  width: 72,
-                                  height: 72,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    gradient: (!isSessionActive || !isMuted)
-                                        ? const LinearGradient(
-                                            begin: Alignment.topLeft,
-                                            end: Alignment.bottomRight,
-                                            colors: [
-                                              AvaColors.orangeLight,
-                                              AvaColors.orangeAmber,
-                                            ],
-                                          )
-                                        : null,
-                                    color: (isSessionActive && isMuted)
-                                        ? AvaColors.surfaceElevated
-                                        : null,
-                                    border: Border.all(
-                                      color: (isSessionActive && isMuted)
-                                          ? AvaColors.orange
-                                              .withValues(alpha: 0.55)
-                                          : Colors.white.withValues(alpha: 0.3),
-                                      width: 2,
-                                    ),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: (isSessionActive && isMuted)
-                                            ? Colors.transparent
-                                            : AvaColors.orange
-                                                .withValues(alpha: 0.42),
-                                        blurRadius: 24,
-                                        spreadRadius: 2,
-                                      ),
-                                    ],
-                                  ),
-                                  child: Icon(
-                                    !isSessionActive
-                                        ? (isPttMode
-                                            ? Icons.touch_app_rounded
-                                            : Icons.mic_rounded)
-                                        : (isMuted
-                                            ? Icons.mic_off_rounded
-                                            : Icons.mic_rounded),
-                                    size: 32,
-                                    color: (isSessionActive && isMuted)
-                                        ? AvaColors.orange
-                                        : Colors.black,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-
-                // ── Compact Text Fallback Input Bar ──
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: textController,
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) => onSendText(),
-                          style: const TextStyle(
-                            fontFamily: AvaTheme.fontFamily,
-                            color: AvaColors.textPrimary,
-                            fontSize: 13,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: 'پیام متنی به آوا...',
-                            hintStyle: const TextStyle(
-                              fontFamily: AvaTheme.fontFamily,
-                              color: AvaColors.textMuted,
-                              fontSize: 12,
-                            ),
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
-                            ),
-                            filled: true,
-                            fillColor: AvaColors.surface,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(24),
-                              borderSide:
-                                  const BorderSide(color: AvaColors.border),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(24),
-                              borderSide:
-                                  const BorderSide(color: AvaColors.border),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(24),
-                              borderSide:
-                                  const BorderSide(color: AvaColors.orange),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        onPressed: onSendText,
-                        icon: const Icon(
-                          Icons.arrow_upward_rounded,
-                          color: Colors.black,
-                          size: 20,
-                        ),
-                        tooltip: 'ارسال پیام',
-                        style: IconButton.styleFrom(
-                          backgroundColor: AvaColors.orange,
-                          minimumSize: const Size(44, 44),
-                          shape: const CircleBorder(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SmallModeChip extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool active;
-  final Color activeColor;
-  final VoidCallback onTap;
-
-  const _SmallModeChip({
-    required this.icon,
-    required this.label,
-    required this.active,
-    required this.activeColor,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(18),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: AvaColors.surface,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: active
-                ? activeColor.withValues(alpha: 0.5)
-                : AvaColors.border,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 14,
-              color: active ? activeColor : AvaColors.textMuted,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontFamily: AvaTheme.fontFamily,
-                color: active ? AvaColors.textPrimary : AvaColors.textSecondary,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CircleOrbButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final Color backgroundColor;
-  final Color borderColor;
-  final Color iconColor;
-  final double size;
-  final double iconSize;
-  final VoidCallback onTap;
-
-  const _CircleOrbButton({
-    required this.icon,
-    required this.tooltip,
-    required this.backgroundColor,
-    required this.borderColor,
-    required this.iconColor,
-    required this.size,
-    required this.iconSize,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: backgroundColor,
-            border: Border.all(color: borderColor, width: 1.5),
-          ),
-          child: Icon(icon, color: iconColor, size: iconSize),
         ),
       ),
     );

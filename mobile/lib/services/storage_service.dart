@@ -263,7 +263,7 @@ class StorageService {
 
   static Future<bool> getWakeWordEnabled() async {
     final prefs = await SharedPreferences.getInstance();
-    final enabled = prefs.getBool(_keyWakeWordEnabled) ?? true;
+    final enabled = prefs.getBool(_keyWakeWordEnabled) ?? false;
     wakeWordEnabledNotifier.value = enabled;
     return enabled;
   }
