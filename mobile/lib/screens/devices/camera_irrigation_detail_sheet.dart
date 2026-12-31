@@ -562,6 +562,9 @@ class _LivePreviewFrame extends StatelessWidget {
             Image.asset(
               DeviceIconMap.cameraPreviewAsset,
               fit: BoxFit.cover,
+              cacheWidth: 720,
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.low,
               errorBuilder: (_, __, ___) => const Center(
                 child: Icon(
                   Icons.videocam_rounded,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,6 +48,7 @@ class DeviceStateController extends ChangeNotifier {
   bool _isBackendDisconnected = false;
   bool _disposed = false;
   String? _lastError;
+  Timer? _persistStatesTimer;
 
   final ValueNotifier<String?> errorNotifier = ValueNotifier<String?>(null);
 
@@ -381,15 +383,31 @@ class DeviceStateController extends ChangeNotifier {
     return _applyOptimisticDeviceUpdate(previous, updated);
   }
 
+  void _schedulePersistDeviceStates() {
+    if (!_persistLocally || _disposed) return;
+    _persistStatesTimer?.cancel();
+    _persistStatesTimer = Timer(const Duration(milliseconds: 400), () {
+      _persistStatesTimer = null;
+      if (!_disposed) {
+        unawaited(_persistDeviceStates());
+      }
+    });
+  }
+
   Future<bool> _applyOptimisticDeviceUpdate(
     SmartDevice previous,
     SmartDevice optimistic,
   ) async {
     clearError();
-    // 1. Instant optimistic UI update (drives 550ms radial orange fill immediately).
-    _devices = _devices
-        .map((d) => d.id == optimistic.id ? optimistic : d)
-        .toList();
+    // 1. Instant optimistic UI update (O(n) single-slot replace, zero blocking I/O).
+    final int idx = _devices.indexWhere((d) => d.id == optimistic.id);
+    if (idx >= 0) {
+      final nextList = List<SmartDevice>.of(_devices);
+      nextList[idx] = optimistic;
+      _devices = nextList;
+    } else {
+      _devices = [..._devices, optimistic];
+    }
     _safeNotify();
 
     // 2. Dispatch to injected executor or live Home Assistant API when mapped.
@@ -406,14 +424,17 @@ class DeviceStateController extends ChangeNotifier {
 
     if (!ok) {
       // 3. Rollback + Persian error message.
-      _devices = _devices
-          .map((d) => d.id == previous.id ? previous : d)
-          .toList();
+      final int rollbackIdx = _devices.indexWhere((d) => d.id == previous.id);
+      if (rollbackIdx >= 0) {
+        final nextList = List<SmartDevice>.of(_devices);
+        nextList[rollbackIdx] = previous;
+        _devices = nextList;
+      }
       _emitError('اجرای فرمان روی «${previous.name}» ناموفق بود؛ وضعیت بازگردانده شد.');
       return false;
     }
 
-    await _persistDeviceStates();
+    _schedulePersistDeviceStates();
     return true;
   }
 
@@ -624,6 +645,8 @@ class DeviceStateController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _persistStatesTimer?.cancel();
+    _persistStatesTimer = null;
     _connectionModeListenable?.removeListener(_onConnectionModeChanged);
     ConnectionService().modeNotifier.removeListener(_onConnectionModeChanged);
     errorNotifier.dispose();

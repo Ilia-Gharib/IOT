@@ -75,7 +75,8 @@ class BentoDeviceCard extends StatefulWidget {
 
 class _BentoDeviceCardState extends State<BentoDeviceCard>
     with SingleTickerProviderStateMixin {
-  static const Cubic _fillCurve = Cubic(0.22, 1.0, 0.36, 1.0);
+  static const Cubic _fillForwardCurve = Curves.easeOutCubic;
+  static const Cubic _fillReverseCurve = Curves.easeInCubic;
   late final AnimationController _fillController;
   late final Animation<double> _fillAnim;
   bool _pressed = false;
@@ -89,10 +90,15 @@ class _BentoDeviceCardState extends State<BentoDeviceCard>
     super.initState();
     _fillController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 550),
+      duration: const Duration(milliseconds: 300),
+      reverseDuration: const Duration(milliseconds: 240),
       value: _showActive ? 1.0 : 0.0,
     );
-    _fillAnim = CurvedAnimation(parent: _fillController, curve: _fillCurve);
+    _fillAnim = CurvedAnimation(
+      parent: _fillController,
+      curve: _fillForwardCurve,
+      reverseCurve: _fillReverseCurve,
+    );
   }
 
   @override
@@ -137,13 +143,14 @@ class _BentoDeviceCardState extends State<BentoDeviceCard>
         ? Colors.white
         : (widget.disconnected ? AvaColors.textSecondary : AvaColors.orange);
 
-    return AnimatedOpacity(
-      duration: const Duration(milliseconds: 220),
-      opacity: widget.disconnected ? 0.72 : 1.0,
-      child: AnimatedScale(
-        duration: const Duration(milliseconds: 140),
-        scale: _pressed ? 0.985 : 1.0,
-        child: GestureDetector(
+    return RepaintBoundary(
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 180),
+        opacity: widget.disconnected ? 0.72 : 1.0,
+        child: AnimatedScale(
+          duration: const Duration(milliseconds: 100),
+          scale: _pressed ? 0.985 : 1.0,
+          child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: (_) => setState(() => _pressed = true),
           onTapCancel: () => setState(() => _pressed = false),
@@ -209,6 +216,7 @@ class _BentoDeviceCardState extends State<BentoDeviceCard>
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -448,15 +456,14 @@ class _RadialFillClipper extends CustomClipper<Path> {
 
   @override
   Path getClip(Size size) {
-    final Offset center = Offset(
-      isRtl ? size.width - 36 : 36,
-      36,
-    );
-    final double maxRadius = math.sqrt(
-      size.width * size.width + size.height * size.height,
-    ) * 1.15;
+    final double cx = isRtl ? size.width - 36 : 36;
+    const double cy = 36;
+    // Exact distance from icon center to the farthest corner (zero invisible overshoot frames on reverse!)
+    final double dx = math.max(cx, size.width - cx);
+    final double dy = math.max(cy, size.height - cy);
+    final double maxRadius = math.sqrt(dx * dx + dy * dy) * 1.02;
     final double radius = maxRadius * progress;
-    return Path()..addOval(Rect.fromCircle(center: center, radius: radius));
+    return Path()..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: radius));
   }
 
   @override

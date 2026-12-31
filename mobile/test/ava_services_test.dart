@@ -64,18 +64,18 @@ void main() {
   });
 
   group('StorageService wake-word preference', () {
-    test('defaults to true for Hey Ava and persists toggle updates', () async {
+    test('defaults to false to prevent unintended auto-popups and persists toggle updates', () async {
       SharedPreferences.setMockInitialValues({});
-      expect(await StorageService.getWakeWordEnabled(), isTrue);
-      expect(StorageService.wakeWordEnabledNotifier.value, isTrue);
-
-      await StorageService.setWakeWordEnabled(false);
       expect(await StorageService.getWakeWordEnabled(), isFalse);
       expect(StorageService.wakeWordEnabledNotifier.value, isFalse);
 
       await StorageService.setWakeWordEnabled(true);
       expect(await StorageService.getWakeWordEnabled(), isTrue);
       expect(StorageService.wakeWordEnabledNotifier.value, isTrue);
+
+      await StorageService.setWakeWordEnabled(false);
+      expect(await StorageService.getWakeWordEnabled(), isFalse);
+      expect(StorageService.wakeWordEnabledNotifier.value, isFalse);
     });
   });
 

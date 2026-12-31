@@ -25,9 +25,10 @@ class AvaBottomNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+    return RepaintBoundary(
+      child: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
         child: Container(
           decoration: BoxDecoration(
             color: AvaColors.background.withValues(alpha: 0.92),
@@ -130,6 +131,7 @@ class AvaBottomNav extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }

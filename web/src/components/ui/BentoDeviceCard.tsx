@@ -106,16 +106,19 @@ export const BentoDeviceCard: React.FC<BentoDeviceCardProps> = ({
         className,
       ].join(' ')}
     >
-      {/* 550ms flat #FF8A00 expanding circle fill from top-right (RTL start) icon corner */}
+      {/* Crisp instant radial #FF8A00 fill from top-right (RTL start) icon corner */}
       {isSwitchable && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 rounded-[22px] bg-[#FF8A00]"
           style={{
+            willChange: 'clip-path',
             clipPath: showActive
-              ? 'circle(155% at calc(100% - 38px) 38px)'
+              ? 'circle(135% at calc(100% - 38px) 38px)'
               : 'circle(0% at calc(100% - 38px) 38px)',
-            transition: 'clip-path 550ms cubic-bezier(0.22, 1, 0.36, 1)',
+            transition: showActive
+              ? 'clip-path 320ms cubic-bezier(0.22, 1, 0.36, 1)'
+              : 'clip-path 240ms cubic-bezier(0.4, 0, 1, 1)',
           }}
         />
       )}

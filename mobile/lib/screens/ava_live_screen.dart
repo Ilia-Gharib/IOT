@@ -668,37 +668,39 @@ class _AvaLiveScreenState extends State<AvaLiveScreen>
                         ),
 
                         // Iconic Hey-Google 4-color glowing bar along bottom edge
-                        AnimatedBuilder(
-                          animation: _glowController,
-                          builder: (context, _) {
-                            final shift = _glowController.value;
-                            return Container(
-                              height: 5,
-                              margin: EdgeInsets.only(bottom: bottomPadding),
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: const [
-                                    Color(0xFF4285F4),
-                                    Color(0xFFEA4335),
-                                    Color(0xFFFBBC05),
-                                    Color(0xFF34A853),
-                                    Color(0xFF4285F4),
-                                  ],
-                                  begin: Alignment(-1.0 + shift * 2, 0),
-                                  end: Alignment(1.0 + shift * 2, 0),
-                                  tileMode: TileMode.repeated,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: const Color(0xFF4285F4)
-                                        .withValues(alpha: 0.55),
-                                    blurRadius: 14,
-                                    spreadRadius: 1,
+                        RepaintBoundary(
+                          child: AnimatedBuilder(
+                            animation: _glowController,
+                            builder: (context, _) {
+                              final shift = _glowController.value;
+                              return Container(
+                                height: 5,
+                                margin: EdgeInsets.only(bottom: bottomPadding),
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    colors: const [
+                                      Color(0xFF4285F4),
+                                      Color(0xFFEA4335),
+                                      Color(0xFFFBBC05),
+                                      Color(0xFF34A853),
+                                      Color(0xFF4285F4),
+                                    ],
+                                    begin: Alignment(-1.0 + shift * 2, 0),
+                                    end: Alignment(1.0 + shift * 2, 0),
+                                    tileMode: TileMode.repeated,
                                   ),
-                                ],
-                              ),
-                            );
-                          },
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: const Color(0xFF4285F4)
+                                          .withValues(alpha: 0.55),
+                                      blurRadius: 14,
+                                      spreadRadius: 1,
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
                         ),
                       ],
                     ),

@@ -265,6 +265,10 @@ class DeviceHeroCard extends StatelessWidget {
                     ? Image.asset(
                         asset,
                         fit: BoxFit.cover,
+                        cacheWidth: 320,
+                        cacheHeight: 320,
+                        gaplessPlayback: true,
+                        filterQuality: FilterQuality.low,
                         errorBuilder: (_, __, ___) => Icon(
                           DeviceIconMap.fallbackIcon(device.iconKey),
                           size: 46,

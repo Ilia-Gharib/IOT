@@ -30,9 +30,10 @@ class AvaIconBox extends StatelessWidget {
   Widget build(BuildContext context) {
     final String? asset = DeviceIconMap.assetPath(iconKey, isOn: isOn);
     final IconData fallback = DeviceIconMap.fallbackIcon(iconKey);
+    final int cachePx =
+        (size * MediaQuery.devicePixelRatioOf(context)).round().clamp(64, 256);
 
-    final Widget inner = AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
+    final Widget inner = Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
@@ -50,7 +51,10 @@ class AvaIconBox extends StatelessWidget {
               fit: BoxFit.cover,
               width: size,
               height: size,
-              filterQuality: FilterQuality.medium,
+              cacheWidth: cachePx,
+              cacheHeight: cachePx,
+              gaplessPlayback: true,
+              filterQuality: FilterQuality.low,
               errorBuilder: (_, __, ___) => _FallbackGlyph(
                 icon: fallback,
                 highlighted: isActiveCard || isOn,

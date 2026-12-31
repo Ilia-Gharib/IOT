@@ -197,8 +197,9 @@ class _HomeDashboardTabState extends State<HomeDashboardTab> {
           },
         ),
         Expanded(
-          child: CustomScrollView(
-            physics: const BouncingScrollPhysics(),
+          child: RepaintBoundary(
+            child: CustomScrollView(
+              physics: const BouncingScrollPhysics(),
             slivers: [
               // Category filter chips
               SliverToBoxAdapter(
@@ -476,6 +477,7 @@ class _HomeDashboardTabState extends State<HomeDashboardTab> {
               ),
             ],
           ),
+        ),
         ),
       ],
     );
